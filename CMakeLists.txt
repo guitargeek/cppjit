@@ -93,6 +93,26 @@ target_compile_options(cppjit PRIVATE
     -Wall -Wno-strict-aliasing -Wno-register
 )
 
+# From Python 3.15 on, the extension targets the free-threading stable ABI
+# (abi3t, PEP 803): one build loads on 3.15 and later, with or without the GIL.
+# The wheel is tagged to match through wheel.py-api in pyproject.toml.
+if(Python_VERSION VERSION_GREATER_EQUAL 3.15)
+    set(_cppjit_stable_abi_default ON)
+else()
+    set(_cppjit_stable_abi_default OFF)
+endif()
+option(CPPJIT_STABLE_ABI
+    "Build against the free-threading stable ABI (abi3t, needs Python 3.15+)"
+    ${_cppjit_stable_abi_default})
+if(CPPJIT_STABLE_ABI)
+    if(Python_VERSION VERSION_LESS 3.15)
+        message(FATAL_ERROR
+            "CPPJIT_STABLE_ABI needs Python 3.15 or later (found ${Python_VERSION})")
+    endif()
+    target_compile_definitions(cppjit PRIVATE Py_TARGET_ABI3T=0x030f0000)
+endif()
+message(STATUS "cppjit stable ABI (abi3t): ${CPPJIT_STABLE_ABI}")
+
 if(CMAKE_COMPILER_IS_GNUCXX)
     target_link_options(cppjit PRIVATE -Wl,-Bsymbolic-functions)
 endif()

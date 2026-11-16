@@ -626,11 +626,14 @@ PyObject* cpyrt::CPPMethod::GetArgDefault(int iarg, bool silent) {
 
   std::string defvalue = interop::GetMethodArgDefault(fMethod, iarg);
   if (!defvalue.empty()) {
-    PyObject** dctptr = _PyObject_GetDictPtr(gbl);
-    if (!(dctptr && *dctptr))
+    // evaluate with the (read-only) dictionary of cppjit.gbl as the locals,
+    // which can be any mapping; the globals need to be a real dictionary
+    static PyObject* gldct = PyDict_New();
+    PyObject* gdct = PyObject_GetAttr(gbl, PyStrings::gDict);
+    if (!gdct || !gldct) {
+      Py_XDECREF(gdct);
       return nullptr;
-
-    PyObject* gdct = *dctptr;
+    }
     PyObject* scope = nullptr;
 
     if (defvalue.rfind('(') != std::string::npos) { // constructor-style call
@@ -684,7 +687,7 @@ PyObject* cpyrt::CPPMethod::GetArgDefault(int iarg, bool silent) {
     PyObject* pycode = Py_CompileString(
         defvalue.c_str(), "cppjit_default_compiler", Py_eval_input);
     if (pycode) {
-      pyval = PyEval_EvalCode(pycode, gdct, gdct);
+      pyval = PyEval_EvalCode(pycode, gldct, gdct);
       Py_DECREF(pycode);
     }
 
@@ -694,6 +697,7 @@ PyObject* cpyrt::CPPMethod::GetArgDefault(int iarg, bool silent) {
           defvalue.c_str()); // allows continuation, but is likely to fail
     }
 
+    Py_DECREF(gdct);
     Py_XDECREF(scope);
     return pyval; // may be nullptr
   }

@@ -73,7 +73,6 @@ PyObject* FuncPtr2StdFunction(const std::string& retType,
                               const std::string& signature, void* address);
 
 // initialize proxy type objects
-bool InitProxy(PyObject* module, PyTypeObject* pytype, const char* name);
 PyTypeObject* CreateType(PyObject* module, PyType_Spec* spec,
                          PyTypeObject* base = nullptr,
                          PyTypeObject* meta = nullptr,

@@ -35,6 +35,7 @@ namespace cppjit::cpyrt {
   X(gLifeLine, "__lifeline")                                                   \
   X(gModule, "__module__")                                                     \
   X(gMRO, "__mro__")                                                           \
+  X(gClass, "__class__")                                                       \
   X(gName, "__name__")                                                         \
   X(gNew, "__new__")                                                           \
   X(gNe, "__ne__")                                                             \

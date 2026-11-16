@@ -54,99 +54,18 @@ static void nullptr_dealloc(PyObject*) {
 
 static int nullptr_nonzero(PyObject*) { return 0; }
 
-static PyNumberMethods nullptr_as_number = {
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    (inquiry)nullptr_nonzero, // tp_nonzero (nb_bool in p3)
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0, // nb_floor_divide
-    0, // nb_true_divide
-    0,
-    0,
-    0, // nb_index
-    0, // nb_matrix_multiply
-    0  // nb_inplace_matrix_multiply
-};
+static PyType_Slot nullptr_slots[] = {
+    {Py_tp_dealloc, (void*)nullptr_dealloc}, // never called
+    {Py_tp_repr, (void*)nullptr_repr},
+    {Py_nb_bool, (void*)nullptr_nonzero},
+    {Py_tp_hash, (void*)cpyrt_HashPointer},
+    {0, nullptr}};
 
-static PyTypeObject PyNullPtr_t_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type, 0) "nullptr_t", // tp_name
-    sizeof(PyObject),                                   // tp_basicsize
-    0,                                                  // tp_itemsize
-    nullptr_dealloc, // tp_dealloc (never called)
-    0,
-    0,
-    0,
-    0,
-    nullptr_repr,       // tp_repr
-    &nullptr_as_number, // tp_as_number
-    0,
-    0,
-#if PY_VERSION_HEX >= 0x030d0000
-    (hashfunc)Py_HashPointer, // tp_hash
-#else
-    (hashfunc)_Py_HashPointer, // tp_hash
-#endif
-    0,
-    0,
-    0,
-    0,
-    0,
-    Py_TPFLAGS_DEFAULT,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0, // tp_del
-    0, // tp_version_tag
-    0, // tp_finalize
-    0  // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+static PyType_Spec nullptr_spec = {"cppjit.nullptr_t", 0, 0,
+                                   Py_TPFLAGS_DEFAULT |
+                                       Py_TPFLAGS_DISALLOW_INSTANTIATION |
+                                       Py_TPFLAGS_IMMUTABLETYPE,
+                                   nullptr_slots};
 
 static PyObject* default_repr(PyObject*) {
   return PyUnicode_FromString("type default");
@@ -156,72 +75,17 @@ static void default_dealloc(PyObject*) {
   Py_FatalError("deallocating default");
 }
 
-static PyTypeObject PyDefault_t_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type, 0) "default_t", // tp_name
-    sizeof(PyObject),                                   // tp_basicsize
-    0,                                                  // tp_itemsize
-    default_dealloc, // tp_dealloc (never called)
-    0,
-    0,
-    0,
-    0,
-    default_repr, // tp_repr
-    0,
-    0,
-    0,
-#if PY_VERSION_HEX >= 0x030d0000
-    (hashfunc)Py_HashPointer, // tp_hash
-#else
-    (hashfunc)_Py_HashPointer, // tp_hash
-#endif
-    0,
-    0,
-    0,
-    0,
-    0,
-    Py_TPFLAGS_DEFAULT,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0, // tp_del
-    0, // tp_version_tag
-    0, // tp_finalize
-    0  // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+static PyType_Slot default_slots[] = {
+    {Py_tp_dealloc, (void*)default_dealloc}, // never called
+    {Py_tp_repr, (void*)default_repr},
+    {Py_tp_hash, (void*)cpyrt_HashPointer},
+    {0, nullptr}};
 
-namespace {
-
-struct {
-  PyObject_HEAD
-} _cpyrt_NullPtrStruct{PyObject_HEAD_INIT(&PyNullPtr_t_Type)};
-
-struct {
-  PyObject_HEAD
-} _cpyrt_DefaultStruct{PyObject_HEAD_INIT(&PyDefault_t_Type)};
-
-} // unnamed namespace
+static PyType_Spec default_spec = {"cppjit.default_t", 0, 0,
+                                   Py_TPFLAGS_DEFAULT |
+                                       Py_TPFLAGS_DISALLOW_INSTANTIATION |
+                                       Py_TPFLAGS_IMMUTABLETYPE,
+                                   default_slots};
 
 namespace cppjit::cpyrt {
 PyObject* gThisModule = nullptr;
@@ -986,8 +850,34 @@ static int cpycppjitmodule_clear(PyObject* m) {
 namespace cppjit::cpyrt {
 
 //----------------------------------------------------------------------------
+static PyObject* CreateSingleton(PyObject* module, PyType_Spec* spec,
+                                 const char* name) {
+  // Create the unique instance of an identifiable marker type, such as
+  // nullptr; the instance lives as long as the process.
+  PyTypeObject* pytype = Utility::CreateType(module, spec);
+  if (!pytype)
+    return nullptr;
+  PyObject* pyobj = PyObject_New(PyObject, pytype);
+  Py_DECREF(pytype); // the instance holds a reference to its type
+  if (!pyobj || PyModule_AddObjectRef(module, name, pyobj) < 0) {
+    Py_XDECREF(pyobj);
+    return nullptr;
+  }
+  return pyobj;
+}
+
+//----------------------------------------------------------------------------
 static int Exec(PyObject* module) {
   // Execution of extension module libcppjit.
+
+  // The C++ side keeps process-wide state (e.g. the proxy classes of the C++
+  // types), which can not be duplicated for a second module object.
+  static bool sInitialized = false;
+  if (sInitialized) {
+    PyErr_SetString(PyExc_ImportError,
+                    "cppjit.libcppjit can only be loaded once per process");
+    return -1;
+  }
 
   // load commonly used python strings
   if (!cpyrt::CreatePyStrings())
@@ -1028,10 +918,6 @@ static int Exec(PyObject* module) {
   if (!CPPDataMember_InitType(gThisModule))
     return -1;
 
-  if (!Utility::InitProxy(gThisModule, &CustomInstanceMethod_Type,
-                          "InstanceMethod"))
-    return -1;
-
   // arrays of instances and their iterator
   if (!TupleOfInstances_InitTypes(gThisModule))
     return -1;
@@ -1039,21 +925,21 @@ static int Exec(PyObject* module) {
   if (!LowLevelView_InitType(gThisModule))
     return -1;
 
-  if (!Utility::InitProxy(gThisModule, &PyNullPtr_t_Type, "nullptr_t"))
-    return -1;
-
   // custom iterators and typedefs to pointers
   if (!CustomPyTypes_InitTypes(gThisModule))
     return -1;
 
   // inject identifiable nullptr and default
-  gNullPtrObject = (PyObject*)&_cpyrt_NullPtrStruct;
-  Py_INCREF(gNullPtrObject);
-  PyModule_AddObject(gThisModule, "nullptr", gNullPtrObject);
+  gNullPtrObject = CreateSingleton(gThisModule, &nullptr_spec, "nullptr");
+  if (!gNullPtrObject)
+    return -1;
+  if (PyModule_AddObjectRef(gThisModule, "nullptr_t",
+                            (PyObject*)Py_TYPE(gNullPtrObject)) < 0)
+    return -1;
 
-  gDefaultObject = (PyObject*)&_cpyrt_DefaultStruct;
-  Py_INCREF(gDefaultObject);
-  PyModule_AddObject(gThisModule, "default", gDefaultObject);
+  gDefaultObject = CreateSingleton(gThisModule, &default_spec, "default");
+  if (!gDefaultObject)
+    return -1;
 
   // C++-specific exceptions
   PyObject* cppfatal =
@@ -1078,6 +964,7 @@ static int Exec(PyObject* module) {
   static MemoryRegulator s_memory_regulator;
 
   Py_INCREF(gThisModule);
+  sInitialized = true;
   return 0;
 }
 
@@ -1089,11 +976,33 @@ static int Exec(PyObject* module) {
 // from moduledef (including its module_state), and Exec fills it in.
 static PyModuleDef_Slot gcpyrtSlots[] = {
     {Py_mod_exec, (void*)cppjit::cpyrt::Exec},
+    // process-wide state, see Exec
+    {Py_mod_multiple_interpreters, Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED},
 #ifdef Py_GIL_DISABLED
     {Py_mod_gil, Py_MOD_GIL_NOT_USED},
 #endif
     {0, nullptr}};
 
+#ifdef Py_TARGET_ABI3T
+// The free-threading stable ABI (abi3t) exports the module as an array of
+// slots; PyModuleDef is opaque there.
+PyABIInfo_VAR(abi_info);
+
+static PySlot gcpyrtModuleSlots[] = {
+    PySlot_PTR_STATIC(Py_mod_abi, &abi_info),
+    PySlot_PTR_STATIC(Py_mod_name, "libcppjit"),
+    PySlot_PTR(Py_mod_state_size, sizeof(struct module_state)),
+    PySlot_PTR_STATIC(Py_mod_methods, gcpyrtMethods),
+    PySlot_PTR_STATIC(Py_mod_slots, gcpyrtSlots),
+    PySlot_PTR(Py_mod_state_traverse, cpycppjitmodule_traverse),
+    PySlot_PTR(Py_mod_state_clear, cpycppjitmodule_clear),
+    {0, 0, {0}, {nullptr}}};
+
+//----------------------------------------------------------------------------
+// Module entry point; must be the exported PyModExport_<name> symbol.
+PyMODEXPORT_FUNC PyModExport_libcppjit() { return gcpyrtModuleSlots; }
+
+#else
 static struct PyModuleDef moduledef = {
     PyModuleDef_HEAD_INIT,       "libcppjit",           nullptr,
     sizeof(struct module_state), gcpyrtMethods,         gcpyrtSlots,
@@ -1102,3 +1011,4 @@ static struct PyModuleDef moduledef = {
 //----------------------------------------------------------------------------
 // Module entry point; must be the unmangled, exported PyInit_<name> symbol.
 PyMODINIT_FUNC PyInit_libcppjit() { return PyModuleDef_Init(&moduledef); }
+#endif

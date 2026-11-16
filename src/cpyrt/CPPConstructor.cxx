@@ -179,9 +179,23 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
       PyObject* pyclass =
           CreateScopeProxy(((CPPSmartClass*)Py_TYPE(self))->fUnderlyingType());
       if (pyclass) {
+#ifdef Py_LIMITED_API
+        // the type can only be changed through __class__ assignment, which
+        // takes care of the reference counts of both types
+        PyObject* smartcls = (PyObject*)Py_TYPE(self);
+        Py_INCREF(smartcls);
+        if (PyObject_GenericSetAttr((PyObject*)self, PyStrings::gClass,
+                                    pyclass) == 0)
+          self->SetSmart(smartcls);
+        else
+          PyErr_Clear(); // incompatible layout: remain the smart pointer
+        Py_DECREF(smartcls);
+        Py_DECREF(pyclass);
+#else
         self->SetSmart((PyObject*)Py_TYPE(self));
         Py_DECREF((PyObject*)Py_TYPE(self));
         Py_SET_TYPE(self, (PyTypeObject*)pyclass);
+#endif
       }
     }
 

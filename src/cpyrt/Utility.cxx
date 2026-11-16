@@ -194,16 +194,17 @@ bool cpyrt::Utility::AddToClass(PyObject* pyclass, const char* label,
   pdef->ml_flags = flags;
   pdef->ml_doc = nullptr;
 
-  PyObject* func = PyCFunction_New(pdef, nullptr);
+  // a method descriptor binds the instance as the first argument (self)
+  PyObject* method = PyDescr_NewMethod((PyTypeObject*)pyclass, pdef);
+  if (!method)
+    return false;
   PyObject* name = PyUnicode_InternFromString(pdef->ml_name);
-  PyObject* method = CustomInstanceMethod_New(func, nullptr, pyclass);
   PyObject *pytype = 0, *pyvalue = 0, *pytrace = 0;
   PyErr_Fetch(&pytype, &pyvalue, &pytrace);
   bool isOk = PyType_SetAttro(pyclass, name, method) == 0;
   PyErr_Restore(pytype, pyvalue, pytrace);
   Py_DECREF(method);
   Py_DECREF(name);
-  Py_DECREF(func);
 
   if (PyErr_Occurred())
     return false;
@@ -1145,26 +1146,6 @@ PyObject* cpyrt::Utility::FuncPtr2StdFunction(const std::string& retType,
   }
 
   return func;
-}
-
-//----------------------------------------------------------------------------
-bool cpyrt::Utility::InitProxy(PyObject* module, PyTypeObject* pytype,
-                               const char* name) {
-  // Initialize a proxy class for use by python, and add it to the module.
-
-  // finalize proxy type
-  if (PyType_Ready(pytype) < 0)
-    return false;
-
-  // add proxy type to the given module
-  Py_INCREF(pytype); // PyModule_AddObject steals reference
-  if (PyModule_AddObject(module, name, (PyObject*)pytype) < 0) {
-    Py_DECREF(pytype);
-    return false;
-  }
-
-  // declare success
-  return true;
 }
 
 //----------------------------------------------------------------------------

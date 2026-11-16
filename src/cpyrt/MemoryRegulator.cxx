@@ -12,7 +12,10 @@ using namespace cppjit;
 #include <iostream>
 #include <string.h>
 
+#ifndef Py_LIMITED_API
 //= pseudo-None type for masking out objects on the python side ===============
+// Note: this requires access to the type object and the object header, so is
+// not available in the stable ABI.
 static PyTypeObject cpyrt_NoneType;
 
 //-----------------------------------------------------------------------------
@@ -74,6 +77,7 @@ struct Initcpyrt_NoneType_t {
 };
 
 } // unnamed namespace
+#endif // !Py_LIMITED_API
 
 // Memory regulation hooks
 cpyrt::MemHook_t cpyrt::MemoryRegulator::registerHook = nullptr;
@@ -81,8 +85,10 @@ cpyrt::MemHook_t cpyrt::MemoryRegulator::unregisterHook = nullptr;
 
 //- ctor/dtor ----------------------------------------------------------------
 cpyrt::MemoryRegulator::MemoryRegulator() {
+#ifndef Py_LIMITED_API
   // setup NoneType for referencing and create weakref cache
   static Initcpyrt_NoneType_t initcpyrt_NoneType;
+#endif
 }
 
 //- public members -----------------------------------------------------------
@@ -114,6 +120,14 @@ bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
     // erase the object from tracking
     pyobj->fFlags() &= ~CPPInstance::kIsRegulated;
     cppobjs->erase(ppo);
+
+#ifdef Py_LIMITED_API
+    // The object can not be turned into a None look-alike in the stable ABI,
+    // nor can its weak references be notified while it is alive, so simply
+    // cut it loose from the C++ object (which then reads as a nullptr).
+    pyobj->CppOwns();         // held object is out of scope now anyway
+    op_dealloc_nofree(pyobj); // normal object cleanup, while keeping memory
+#else
 
     // nullify the object
     if (!cpyrt_NoneType.tp_traverse) {
@@ -150,6 +164,7 @@ bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
     Py_INCREF((PyObject*)(void*)&cpyrt_NoneType);
     Py_DECREF(Py_TYPE(pyobj));
     ((PyObject*)pyobj)->ob_type = &cpyrt_NoneType;
+#endif // Py_LIMITED_API
 
     Py_DECREF(pyscope);
     return true;

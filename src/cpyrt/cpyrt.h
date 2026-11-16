@@ -139,35 +139,6 @@ static inline PyObject* cpyrt_GetWeakRef(PyObject* ref) {
 // export macros for our own API
 #include "cpyrt/CommonDefs.h"
 
-// --- reusable PyTypeObject initializer tail -------------------------------
-// Members appended to PyTypeObject in newer CPython releases. Every cpyrt
-// type leaves all of these zero/null-initialized, so they share one tail.
-// To support a future Python version, add one block below and one line to
-// CPYRT_PYTYPE_TAIL.
-
-#if PY_VERSION_HEX >= 0x030c0000
-#define CPYRT_TP_WATCHED , 0 /* tp_watched      (>= 3.12) */
-#else
-#define CPYRT_TP_WATCHED
-#endif
-
-#if PY_VERSION_HEX >= 0x030d0000
-#define CPYRT_TP_VERSIONS_USED , 0 /* tp_versions_used(>= 3.13) */
-#else
-#define CPYRT_TP_VERSIONS_USED
-#endif
-
-#if PY_VERSION_HEX >= 0x030f0000
-#define CPYRT_TP_ITERITEM , nullptr /* _tp_iteritem    (>= 3.15) */
-#else
-#define CPYRT_TP_ITERITEM
-#endif
-
-#define CPYRT_PYTYPE_TAIL                                                      \
-  CPYRT_TP_WATCHED                                                             \
-  CPYRT_TP_VERSIONS_USED                                                       \
-  CPYRT_TP_ITERITEM
-
 // --- stable ABI support ----------------------------------------------------
 // cpyrt builds against the full C API, and against the limited API to target
 // the free-threading stable ABI (abi3t, Py_TARGET_ABI3T). The limited API
