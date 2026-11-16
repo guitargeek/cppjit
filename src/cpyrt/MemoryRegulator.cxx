@@ -98,7 +98,7 @@ bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
     return false;
   }
 
-  CppToPyMap_t* cppobjs = ((CPPClass*)pyscope)->fImp.fCppObjects;
+  CppToPyMap_t* cppobjs = ((CPPClass*)pyscope)->fImp().fCppObjects;
   if (!cppobjs) { // table may have been deleted on shutdown
     Py_DECREF(pyscope);
     return false;
@@ -112,7 +112,7 @@ bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
     CPPInstance* pyobj = (CPPInstance*)ppo->second;
 
     // erase the object from tracking
-    pyobj->fFlags &= ~CPPInstance::kIsRegulated;
+    pyobj->fFlags() &= ~CPPInstance::kIsRegulated;
     cppobjs->erase(ppo);
 
     // nullify the object
@@ -173,7 +173,7 @@ bool cpyrt::MemoryRegulator::RegisterPyObject(CPPInstance* pyobj,
       return res.first;
   }
 
-  CppToPyMap_t* cppobjs = ((CPPClass*)Py_TYPE(pyobj))->fImp.fCppObjects;
+  CppToPyMap_t* cppobjs = ((CPPClass*)Py_TYPE(pyobj))->fImp().fCppObjects;
   if (!cppobjs)
     return false;
 
@@ -181,11 +181,11 @@ bool cpyrt::MemoryRegulator::RegisterPyObject(CPPInstance* pyobj,
   // following the old and force insert the new proxy for following
   const auto& res = cppobjs->insert(std::make_pair(cppobj, (PyObject*)pyobj));
   if (!res.second) {
-    ((CPPInstance*)res.first->second)->fFlags &= ~CPPInstance::kIsRegulated;
+    ((CPPInstance*)res.first->second)->fFlags() &= ~CPPInstance::kIsRegulated;
     (*cppobjs)[cppobj] = (PyObject*)pyobj;
   }
 
-  pyobj->fFlags |= CPPInstance::kIsRegulated;
+  pyobj->fFlags() |= CPPInstance::kIsRegulated;
   return true;
 }
 
@@ -203,18 +203,18 @@ bool cpyrt::MemoryRegulator::UnregisterPyObject(CPPInstance* pyobj,
     return false;
 
   if (unregisterHook) {
-    auto res = unregisterHook(cppobj, ((CPPClass*)pyclass)->fCppType);
+    auto res = unregisterHook(cppobj, ((CPPClass*)pyclass)->fCppType());
     if (!res.second)
       return res.first;
   }
 
-  CppToPyMap_t* cppobjs = ((CPPClass*)pyclass)->fImp.fCppObjects;
+  CppToPyMap_t* cppobjs = ((CPPClass*)pyclass)->fImp().fCppObjects;
   if (!cppobjs)
     return false;
 
   // erase if tracked
   if (cppobjs->erase(cppobj)) {
-    pyobj->fFlags &= ~CPPInstance::kIsRegulated;
+    pyobj->fFlags() &= ~CPPInstance::kIsRegulated;
     return true;
   }
 
@@ -229,7 +229,7 @@ PyObject* cpyrt::MemoryRegulator::RetrievePyObject(interop::TCppObject_t cppobj,
   if (!(cppobj && pyclass))
     return nullptr;
 
-  CppToPyMap_t* cppobjs = ((CPPClass*)pyclass)->fImp.fCppObjects;
+  CppToPyMap_t* cppobjs = ((CPPClass*)pyclass)->fImp().fCppObjects;
   if (!cppobjs)
     return nullptr;
 

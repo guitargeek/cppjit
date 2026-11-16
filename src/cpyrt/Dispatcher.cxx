@@ -207,7 +207,7 @@ bool cpyrt::InsertDispatcher(CPPScope* klass, PyObject* bases, PyObject* dct,
       continue;
 
     interop::TCppScope_t basetype =
-        ((CPPScope*)PyTuple_GET_ITEM(bases, ibase))->fCppType;
+        ((CPPScope*)PyTuple_GET_ITEM(bases, ibase))->fCppType();
 
     if (!basetype) {
       err << "base class is incomplete";
@@ -235,7 +235,7 @@ bool cpyrt::InsertDispatcher(CPPScope* klass, PyObject* bases, PyObject* dct,
 
   // TODO: check deep hierarchy for multiple inheritance
   bool isDeepHierarchy =
-      klass->fCppType && base_infos.front().btype != klass->fCppType;
+      klass->fCppType() && base_infos.front().btype != klass->fCppType();
 
   // once classes can be extended, should consider re-use; for now, since
   // derived python classes can differ in what they override, simply use
@@ -536,16 +536,17 @@ bool cpyrt::InsertDispatcher(CPPScope* klass, PyObject* bases, PyObject* dct,
     err << "failed to retrieve the internal dispatcher";
     return false;
   }
-  klass->fCppType = disp;
+  klass->fCppType() = disp;
 
   // at this point, the dispatcher only lives in C++, as opposed to regular
   // classes that are part of the hierarchy in Python, so create it, which will
   // cache it for later use by e.g. the MemoryRegulator
-  unsigned int flags = (unsigned int)(klass->fFlags & CPPScope::kIsMultiCross);
+  unsigned int flags =
+      (unsigned int)(klass->fFlags() & CPPScope::kIsMultiCross);
   PyObject* disp_proxy = cpyrt::CreateScopeProxy(disp, 0, flags);
   if (flags)
-    ((CPPScope*)disp_proxy)->fFlags |= CPPScope::kIsMultiCross;
-  ((CPPScope*)disp_proxy)->fFlags |= CPPScope::kIsPython;
+    ((CPPScope*)disp_proxy)->fFlags() |= CPPScope::kIsMultiCross;
+  ((CPPScope*)disp_proxy)->fFlags() |= CPPScope::kIsPython;
 
   // finally, to expose protected members, copy them over from the C++
   // dispatcher base to the Python dictionary (the C++ dispatcher's Python proxy

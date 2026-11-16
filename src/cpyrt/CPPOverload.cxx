@@ -21,14 +21,6 @@ namespace cppjit::cpyrt {
 
 namespace {
 
-// from CPython's instancemethod: Free list for method objects to safe
-// malloc/free overhead The fSelf field is used to chain the elements.
-static CPPOverload* free_list;
-static int numfree = 0;
-#ifndef CPPOverload_MAXFREELIST
-#define CPPOverload_MAXFREELIST 32
-#endif
-
 // TODO: only used in pythonizations to add Python-side overloads to existing
 // C++ overloads, but may be better off integrated with Pythonize.cxx callbacks
 class TPythonCallback : public PyCallable {
@@ -123,7 +115,7 @@ public:
 
 // helper to test whether a method is used in a pseudo-function modus
 static inline bool IsPseudoFunc(CPPOverload* pymeth) {
-  return pymeth->fMethodInfo->fFlags & CallContext::kIsPseudoFunc;
+  return pymeth->fMethodInfo()->fFlags & CallContext::kIsPseudoFunc;
 }
 
 // helper to sort on method priority
@@ -160,10 +152,10 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
                            AT != interop::AllocType::Unknown;
 
     // if this method creates new objects, always take ownership
-    if (allocates || IsCreator(pymeth->fMethodInfo->fFlags)) {
+    if (allocates || IsCreator(pymeth->fMethodInfo()->fFlags)) {
 
       // either be a constructor with a fresh object proxy self ...
-      if (IsConstructor(pymeth->fMethodInfo->fFlags)) {
+      if (IsConstructor(pymeth->fMethodInfo()->fFlags)) {
         if (im_self)
           im_self->PythonOwns();
       }
@@ -175,17 +167,17 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
         // method/func
         switch (AT) {
         case interop::AllocType::Malloc:
-          cppres->fFlags |= CPPInstance::kIsMalloc;
+          cppres->fFlags() |= CPPInstance::kIsMalloc;
           break;
         case interop::AllocType::NewArr:
-          cppres->fFlags |= CPPInstance::kIsArrayAlloc;
+          cppres->fFlags() |= CPPInstance::kIsArrayAlloc;
           break;
         case interop::AllocType::OperatorNew:
-          cppres->fFlags |= CPPInstance::kIsNoConstruct;
+          cppres->fFlags() |= CPPInstance::kIsNoConstruct;
           break;
         case interop::AllocType::OperatorNewArr:
-          cppres->fFlags |= CPPInstance::kIsArrayAlloc;
-          cppres->fFlags |= CPPInstance::kIsNoConstruct;
+          cppres->fFlags() |= CPPInstance::kIsArrayAlloc;
+          cppres->fFlags() |= CPPInstance::kIsNoConstruct;
           break;
         default:
           break;
@@ -202,7 +194,7 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
     // names are what tell which parameter each one belongs to
     PyObject* argnames = numKwds ? method->GetSignatureNames() : nullptr;
 
-    const bool isBound = pymeth->fSelf != nullptr;
+    const bool isBound = pymeth->fSelf() != nullptr;
     // Tells if there is an implicit `this`
     Py_ssize_t paramShift = 0;
     // Tells if self parameter should be dropped (may be bound function or
@@ -232,7 +224,7 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
     for (Py_ssize_t i = 0; i < nargs + numKwds; i++) {
       // only a C++ object can hold memory that the callee releases
       if (!CPPInstance_Check(args[i]) ||
-          !(((CPPInstance*)args[i])->fFlags & CPPInstance::kIsOwner))
+          !(((CPPInstance*)args[i])->fFlags() & CPPInstance::kIsOwner))
         continue;
 
       Py_ssize_t slot = -1; // no slot of its own
@@ -263,20 +255,20 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
     Py_XDECREF(argnames);
 
     // if this new object falls inside self, make sure its lifetime is proper
-    if (!(pymeth->fMethodInfo->fFlags & CallContext::kNeverLifeLine)) {
+    if (!(pymeth->fMethodInfo()->fFlags & CallContext::kNeverLifeLine)) {
       int ll_action = 0;
       if ((PyObject*)im_self != result) {
-        if (pymeth->fMethodInfo->fFlags & CallContext::kSetLifeLine)
+        if (pymeth->fMethodInfo()->fFlags & CallContext::kSetLifeLine)
           ll_action = 1;
         else if (cppres && CPPInstance_Check(im_self)) {
           // if self was a by-value return and result is not, pro-actively
           // protect result; else if the return value falls within the memory of
           // 'this', force a lifeline
-          if (!(cppres->fFlags &
+          if (!(cppres->fFlags() &
                 CPPInstance::kIsValue)) { // no need if the result is temporary
-            if (im_self->fFlags & CPPInstance::kIsValue)
+            if (im_self->fFlags() & CPPInstance::kIsValue)
               ll_action = 2;
-            else if (im_self->fFlags & CPPInstance::kHasLifeLine)
+            else if (im_self->fFlags() & CPPInstance::kHasLifeLine)
               ll_action = 3;
             else {
               ptrdiff_t offset = (ptrdiff_t)cppres->GetObject() -
@@ -290,22 +282,22 @@ static inline PyObject* HandleReturn(CPPOverload* pymeth, CPPInstance* im_self,
       }
 
       if (!ll_action)
-        pymeth->fMethodInfo->fFlags |=
+        pymeth->fMethodInfo()->fFlags |=
             CallContext::kNeverLifeLine; // assume invariant semantics
       else {
         if (PyObject_SetAttr(result, PyStrings::gLifeLine,
                              (PyObject*)im_self) == -1)
           PyErr_Clear(); // ignored
         if (cppres)
-          cppres->fFlags |= CPPInstance::kHasLifeLine; // for chaining
-        pymeth->fMethodInfo->fFlags |=
+          cppres->fFlags() |= CPPInstance::kHasLifeLine; // for chaining
+        pymeth->fMethodInfo()->fFlags |=
             CallContext::kSetLifeLine; // for next time
       }
     }
   }
 
   // reset self as necessary to allow re-use of the CPPOverload
-  ResetCallState(pymeth->fSelf, im_self);
+  ResetCallState(pymeth->fSelf(), im_self);
 
   return result;
 }
@@ -323,13 +315,13 @@ static PyObject* mp_module(CPPOverload* /* pymeth */, void*) {
 
 //----------------------------------------------------------------------------
 static PyObject* mp_doc(CPPOverload* pymeth, void*) {
-  if (pymeth->fMethodInfo->fDoc) {
-    Py_INCREF(pymeth->fMethodInfo->fDoc);
-    return pymeth->fMethodInfo->fDoc;
+  if (pymeth->fMethodInfo()->fDoc) {
+    Py_INCREF(pymeth->fMethodInfo()->fDoc);
+    return pymeth->fMethodInfo()->fDoc;
   }
 
   // Build python document string ('__doc__') from all C++-side overloads.
-  CPPOverload::Methods_t& methods = pymeth->fMethodInfo->fMethods;
+  CPPOverload::Methods_t& methods = pymeth->fMethodInfo()->fMethods;
 
   // collect doc strings
   CPPOverload::Methods_t::size_type nMethods = methods.size();
@@ -353,9 +345,9 @@ static PyObject* mp_doc(CPPOverload* pymeth, void*) {
 }
 
 static int mp_doc_set(CPPOverload* pymeth, PyObject* val, void*) {
-  Py_XDECREF(pymeth->fMethodInfo->fDoc);
+  Py_XDECREF(pymeth->fMethodInfo()->fDoc);
   Py_INCREF(val);
-  pymeth->fMethodInfo->fDoc = val;
+  pymeth->fMethodInfo()->fDoc = val;
   return 0;
 }
 
@@ -371,7 +363,7 @@ static int mp_doc_set(CPPOverload* pymeth, PyObject* val, void*) {
  */
 static PyObject* mp_func_overloads_names(CPPOverload* pymeth) {
 
-  const CPPOverload::Methods_t& methods = pymeth->fMethodInfo->fMethods;
+  const CPPOverload::Methods_t& methods = pymeth->fMethodInfo()->fMethods;
 
   PyObject* overloads_names_dict = PyDict_New();
 
@@ -399,7 +391,7 @@ static PyObject* mp_func_overloads_names(CPPOverload* pymeth) {
  */
 static PyObject* mp_func_overloads_types(CPPOverload* pymeth) {
 
-  const CPPOverload::Methods_t& methods = pymeth->fMethodInfo->fMethods;
+  const CPPOverload::Methods_t& methods = pymeth->fMethodInfo()->fMethods;
 
   PyObject* overloads_types_dict = PyDict_New();
 
@@ -414,16 +406,18 @@ static PyObject* mp_func_overloads_types(CPPOverload* pymeth) {
 //----------------------------------------------------------------------------
 static PyObject* mp_meth_func(CPPOverload* pymeth, void*) {
   // Create a new method proxy to be returned.
-  CPPOverload* newPyMeth =
-      (CPPOverload*)CPPOverload_Type.tp_alloc(&CPPOverload_Type, 0);
+  CPPOverload* newPyMeth = (CPPOverload*)GetSlot<allocfunc>(
+      CPPOverload_Type, Py_tp_alloc)(CPPOverload_Type, 0);
+  if (!newPyMeth)
+    return nullptr;
 
   // method info is shared, as it contains the collected overload knowledge
-  *pymeth->fMethodInfo->fRefCount += 1;
-  newPyMeth->fMethodInfo = pymeth->fMethodInfo;
+  *pymeth->fMethodInfo()->fRefCount += 1;
+  newPyMeth->fMethodInfo() = pymeth->fMethodInfo();
 
   // new method is unbound, track whether this proxy is used in the capacity of
   // a method or a function (which normally is a CPPFunction)
-  newPyMeth->fMethodInfo->fFlags |= CallContext::kIsPseudoFunc;
+  newPyMeth->fMethodInfo()->fFlags |= CallContext::kIsPseudoFunc;
 
   return (PyObject*)newPyMeth;
 }
@@ -435,11 +429,11 @@ static PyObject* mp_meth_self(CPPOverload* pymeth, void*) {
   if (IsPseudoFunc(pymeth)) {
     PyErr_Format(PyExc_AttributeError,
                  "function %s has no attribute \'im_self\'",
-                 pymeth->fMethodInfo->fName.c_str());
+                 pymeth->fMethodInfo()->fName.c_str());
     return nullptr;
-  } else if (pymeth->fSelf != 0) {
-    Py_INCREF((PyObject*)pymeth->fSelf);
-    return (PyObject*)pymeth->fSelf;
+  } else if (pymeth->fSelf() != 0) {
+    Py_INCREF((PyObject*)pymeth->fSelf());
+    return (PyObject*)pymeth->fSelf();
   }
 
   Py_RETURN_NONE;
@@ -449,12 +443,12 @@ static PyObject* mp_meth_self(CPPOverload* pymeth, void*) {
 static PyObject* mp_meth_class(CPPOverload* pymeth, void*) {
   // Return scoping class; in case of pseudo-function role, pretend that there
   // is no encompassing class (i.e. global scope).
-  if (!IsPseudoFunc(pymeth) && pymeth->fMethodInfo->fMethods.size()) {
-    PyObject* pyclass = pymeth->fMethodInfo->fMethods[0]->GetScopeProxy();
+  if (!IsPseudoFunc(pymeth) && pymeth->fMethodInfo()->fMethods.size()) {
+    PyObject* pyclass = pymeth->fMethodInfo()->fMethods[0]->GetScopeProxy();
     if (!pyclass)
       PyErr_Format(PyExc_AttributeError,
                    "function %s has no attribute \'im_class\'",
-                   pymeth->fMethodInfo->fName.c_str());
+                   pymeth->fMethodInfo()->fName.c_str());
     return pyclass;
   }
 
@@ -479,7 +473,7 @@ static PyObject* mp_func_code(CPPOverload*, void*) {
 static PyObject* mp_func_defaults(CPPOverload* pymeth, void*) {
   // Create a tuple of default values, if there is only one method (otherwise
   // leave undefined: this is only used by inspect for interactive help())
-  CPPOverload::Methods_t& methods = pymeth->fMethodInfo->fMethods;
+  CPPOverload::Methods_t& methods = pymeth->fMethodInfo()->fMethods;
 
   if (methods.size() != 1)
     return PyTuple_New(0);
@@ -496,9 +490,9 @@ static PyObject* mp_func_defaults(CPPOverload* pymeth, void*) {
     else
       PyErr_Clear();
   }
-  _PyTuple_Resize(&defaults, itup);
-
-  return defaults;
+  PyObject* result = PyTuple_GetSlice(defaults, 0, itup);
+  Py_DECREF(defaults);
+  return result;
 }
 
 //----------------------------------------------------------------------------
@@ -515,7 +509,7 @@ static inline int set_flag(CPPOverload* pymeth, PyObject* value,
                            CallContext::ECallFlags flag, const char* name) {
   // Generic setter of a (boolean) flag.
   if (!value) { // accept as false (delete)
-    pymeth->fMethodInfo->fFlags &= ~flag;
+    pymeth->fMethodInfo()->fFlags &= ~flag;
     return 0;
   }
 
@@ -526,9 +520,9 @@ static inline int set_flag(CPPOverload* pymeth, PyObject* value,
   }
 
   if (istrue)
-    pymeth->fMethodInfo->fFlags |= flag;
+    pymeth->fMethodInfo()->fFlags |= flag;
   else
-    pymeth->fMethodInfo->fFlags &= ~flag;
+    pymeth->fMethodInfo()->fFlags &= ~flag;
 
   return 0;
 }
@@ -536,7 +530,7 @@ static inline int set_flag(CPPOverload* pymeth, PyObject* value,
 //----------------------------------------------------------------------------
 static PyObject* mp_getcreates(CPPOverload* pymeth, void*) {
   // Get '__creates__' boolean, which determines ownership of return values.
-  return PyLong_FromLong((long)IsCreator(pymeth->fMethodInfo->fFlags));
+  return PyLong_FromLong((long)IsCreator(pymeth->fMethodInfo()->fFlags));
 }
 
 //----------------------------------------------------------------------------
@@ -567,7 +561,7 @@ static int mp_setmempolicy(CPPOverload*, PyObject*, void*) {
 //----------------------------------------------------------------------------
 #define CPPJIT_BOOLEAN_PROPERTY(name, flag, label)                             \
   static PyObject* mp_get##name(CPPOverload* pymeth, void*) {                  \
-    if (pymeth->fMethodInfo->fFlags & flag) {                                  \
+    if (pymeth->fMethodInfo()->fFlags & flag) {                                \
       Py_RETURN_TRUE;                                                          \
     }                                                                          \
     Py_RETURN_FALSE;                                                           \
@@ -585,10 +579,10 @@ CPPJIT_BOOLEAN_PROPERTY(sig2exc,  CallContext::kProtected,   "__sig2exc__")
 // clang-format on
 
 static PyObject* mp_getcppname(CPPOverload* pymeth, void*) {
-  if ((void*)pymeth == (void*)&CPPOverload_Type)
+  if ((void*)pymeth == (void*)CPPOverload_Type)
     return PyUnicode_FromString("CPPOverload_Type");
 
-  auto& methods = pymeth->fMethodInfo->fMethods;
+  auto& methods = pymeth->fMethodInfo()->fMethods;
   if (methods.empty())
     return PyUnicode_FromString("void (*)()"); // debatable
 
@@ -650,25 +644,25 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
   // If called from a descriptor, then this could be a bound function with
   // non-zero self; otherwise pymeth->fSelf is expected to always be nullptr.
 
-  CPPInstance* im_self = pymeth->fSelf;
+  CPPInstance* im_self = pymeth->fSelf();
 
   // get local handles to proxy internals
-  auto& methods = pymeth->fMethodInfo->fMethods;
+  auto& methods = pymeth->fMethodInfo()->fMethods;
 
   CPPOverload::Methods_t::size_type nMethods = methods.size();
 
   CallContext ctxt{};
-  const auto mflags = pymeth->fMethodInfo->fFlags;
+  const auto mflags = pymeth->fMethodInfo()->fFlags;
   ctxt.fFlags |= (mflags & CallContext::kReleaseGIL);
   ctxt.fFlags |= (mflags & CallContext::kProtected);
-  if (IsConstructor(pymeth->fMethodInfo->fFlags))
+  if (IsConstructor(pymeth->fMethodInfo()->fFlags))
     ctxt.fFlags |= CallContext::kIsConstructor;
   ctxt.fFlags |=
-      (pymeth->fFlags & (CallContext::kCallDirect | CallContext::kFromDescr));
+      (pymeth->fFlags() & (CallContext::kCallDirect | CallContext::kFromDescr));
   ctxt.fPyContext = (PyObject*)im_self; // no Py_INCREF as no ownership
 
   // check implicit conversions status (may be disallowed to prevent recursion)
-  ctxt.fFlags |= (pymeth->fFlags & CallContext::kNoImplicit);
+  ctxt.fFlags |= (pymeth->fFlags() & CallContext::kNoImplicit);
 
   // simple case
   if (nMethods == 1) {
@@ -683,7 +677,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
   uint64_t sighash = HashSignature(args, nargsf);
 
   // look for known signatures ...
-  auto& dispatchMap = pymeth->fMethodInfo->fDispatchMap;
+  auto& dispatchMap = pymeth->fMethodInfo()->fDispatchMap;
   PyCallable* memoized_pc = nullptr;
   for (const auto& p : dispatchMap) {
     if (p.first == sighash) {
@@ -706,7 +700,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
     ctxt.fFlags &= ~(CallContext::kAllowImplicit | CallContext::kPyException |
                      CallContext::kCppException);
     PyErr_Clear();
-    ResetCallState(pymeth->fSelf, im_self);
+    ResetCallState(pymeth->fSelf(), im_self);
   }
 
   // ... otherwise loop over all methods and find the one that does not fail
@@ -721,7 +715,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
     std::stable_sort(pm.begin(), pm.end(), PriorityCmp);
     for (CPPOverload::Methods_t::size_type i = 0; i < methods.size(); ++i)
       methods[i] = pm[i].second;
-    pymeth->fMethodInfo->fFlags |= CallContext::kIsSorted;
+    pymeth->fMethodInfo()->fFlags |= CallContext::kIsSorted;
   }
 
   // three stages, as the C++ ranking: exact matches, standard conversions
@@ -764,7 +758,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
       // else failure ..
       if (stage != 0) {
         PyErr_Clear(); // first stage errors should be the more informative
-        ResetCallState(pymeth->fSelf, im_self);
+        ResetCallState(pymeth->fSelf(), im_self);
         continue;
       }
 
@@ -789,7 +783,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
         ctxt.fFlags &= ~CallContext::kHaveImplicit;
       } else
         implicit_possible[i] = false;
-      ResetCallState(pymeth->fSelf, im_self);
+      ResetCallState(pymeth->fSelf(), im_self);
     }
 
     // only move forward if implicit conversions are available
@@ -812,7 +806,7 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
 static PyObject* mp_str(CPPOverload* cppinst) {
   // Print a description that includes the C++ name
   std::ostringstream s;
-  s << "<C++ overload \"" << cppinst->fMethodInfo->fName << "\" at "
+  s << "<C++ overload \"" << cppinst->fMethodInfo()->fName << "\" at "
     << (void*)cppinst << ">";
   return PyUnicode_FromString(s.str().c_str());
 }
@@ -836,51 +830,42 @@ static CPPOverload* mp_descr_get(CPPOverload* pymeth, CPPInstance* pyobj,
   //                    object
 
   // create a new method object
-  bool gc_track = false;
-  CPPOverload* newPyMeth = free_list;
-  if (newPyMeth != NULL) {
-    free_list = (CPPOverload*)(newPyMeth->fSelf);
-    (void)PyObject_INIT(newPyMeth, &CPPOverload_Type);
-    numfree--;
-  } else {
-    newPyMeth = PyObject_GC_New(CPPOverload, &CPPOverload_Type);
-    if (!newPyMeth)
-      return nullptr;
-    gc_track = true;
-  }
+  CPPOverload* newPyMeth = PyObject_GC_New(CPPOverload, CPPOverload_Type);
+  if (!newPyMeth)
+    return nullptr;
 
   // method info is shared, as it contains the collected overload knowledge
-  *pymeth->fMethodInfo->fRefCount += 1;
-  newPyMeth->fMethodInfo = pymeth->fMethodInfo;
+  *pymeth->fMethodInfo()->fRefCount += 1;
+  newPyMeth->fMethodInfo() = pymeth->fMethodInfo();
 
-  newPyMeth->fVectorCall = pymeth->fVectorCall;
+  newPyMeth->fVectorCall() = pymeth->fVectorCall();
 
   if (pyobj && (PyObject*)pyobj != Py_None) {
     Py_INCREF((PyObject*)pyobj);
-    newPyMeth->fSelf = pyobj;
-    newPyMeth->fFlags = CallContext::kNone;
+    newPyMeth->fSelf() = pyobj;
+    newPyMeth->fFlags() = CallContext::kNone;
   } else {
-    newPyMeth->fSelf = nullptr;
-    newPyMeth->fFlags = CallContext::kCallDirect;
+    newPyMeth->fSelf() = nullptr;
+    newPyMeth->fFlags() = CallContext::kCallDirect;
   }
 
   // vector calls don't get here, unless a method is looked up on an instance,
   // for e.g. class methods (C++ static); notify downstream to expect a 'self'
-  newPyMeth->fFlags |= CallContext::kFromDescr;
+  newPyMeth->fFlags() |= CallContext::kFromDescr;
 
-  if (gc_track)
-    PyObject_GC_Track(newPyMeth);
-
+  PyObject_GC_Track(newPyMeth);
   return newPyMeth;
 }
 
 //= cpyrt method proxy construction/destruction ===========================
 static CPPOverload* mp_new(PyTypeObject*, PyObject*, PyObject*) {
   // Create a new method proxy object.
-  CPPOverload* pymeth = PyObject_GC_New(CPPOverload, &CPPOverload_Type);
-  pymeth->fSelf = nullptr;
-  pymeth->fFlags = CallContext::kNone;
-  pymeth->fMethodInfo = new CPPOverload::MethodInfo_t;
+  CPPOverload* pymeth = PyObject_GC_New(CPPOverload, CPPOverload_Type);
+  if (!pymeth)
+    return nullptr;
+  pymeth->fSelf() = nullptr;
+  pymeth->fFlags() = CallContext::kNone;
+  pymeth->fMethodInfo() = new CPPOverload::MethodInfo_t;
 
   PyObject_GC_Track(pymeth);
   return pymeth;
@@ -891,37 +876,31 @@ static void mp_dealloc(CPPOverload* pymeth) {
   // Deallocate memory held by method proxy object.
   PyObject_GC_UnTrack(pymeth);
 
-  Py_CLEAR(pymeth->fSelf);
+  Py_CLEAR(pymeth->fSelf());
 
-  if (--(*pymeth->fMethodInfo->fRefCount) <= 0) {
-    delete pymeth->fMethodInfo;
+  if (--(*pymeth->fMethodInfo()->fRefCount) <= 0) {
+    delete pymeth->fMethodInfo();
   }
 
-  if (numfree < CPPOverload_MAXFREELIST) {
-    pymeth->fSelf = (cpyrt::CPPInstance*)free_list;
-    free_list = pymeth;
-    numfree++;
-  } else {
-    PyObject_GC_Del(pymeth);
-  }
+  // a heap type releases the reference its instances hold on it
+  PyTypeObject* tp = Py_TYPE((PyObject*)pymeth);
+  PyObject_GC_Del(pymeth);
+  Py_DECREF(tp);
 }
 
 //----------------------------------------------------------------------------
 static Py_ssize_t mp_hash(CPPOverload* pymeth) {
-// Hash of method proxy object for insertion into dictionaries; with actual
-// method (fMethodInfo) shared, its address is best suited.
-#if PY_VERSION_HEX >= 0x030d0000
-  return Py_HashPointer(pymeth->fMethodInfo);
-#else
-  return _Py_HashPointer(pymeth->fMethodInfo);
-#endif
+  // Hash of method proxy object for insertion into dictionaries; with actual
+  // method (fMethodInfo) shared, its address is best suited.
+  return cpyrt_HashPointer(pymeth->fMethodInfo());
 }
 
 //----------------------------------------------------------------------------
-static int mp_traverse(CPPOverload* pymeth, visitproc visit, void* args) {
+static int mp_traverse(CPPOverload* pymeth, visitproc visit, void* arg) {
   // Garbage collector traverse of held python member objects.
-  if (pymeth->fSelf)
-    return visit((PyObject*)pymeth->fSelf, args);
+  Py_VISIT(Py_TYPE((PyObject*)pymeth));
+  if (pymeth->fSelf())
+    return visit((PyObject*)pymeth->fSelf(), arg);
 
   return 0;
 }
@@ -929,7 +908,7 @@ static int mp_traverse(CPPOverload* pymeth, visitproc visit, void* args) {
 //----------------------------------------------------------------------------
 static int mp_clear(CPPOverload* pymeth) {
   // Garbage collector clear of held python member objects.
-  Py_CLEAR(pymeth->fSelf);
+  Py_CLEAR(pymeth->fSelf());
 
   return 0;
 }
@@ -938,14 +917,15 @@ static int mp_clear(CPPOverload* pymeth) {
 static PyObject* mp_richcompare(CPPOverload* self, CPPOverload* other, int op) {
   // Rich set of comparison objects; only equals is defined.
   if (op != Py_EQ)
-    return PyType_Type.tp_richcompare((PyObject*)self, (PyObject*)other, op);
+    return GetSlot<richcmpfunc>(&PyType_Type, Py_tp_richcompare)(
+        (PyObject*)self, (PyObject*)other, op);
 
   // defined by type + (shared) MethodInfo + bound self, with special case for
   // fSelf (i.e. pseudo-function)
   if ((Py_TYPE(self) == Py_TYPE(other) &&
-       self->fMethodInfo == other->fMethodInfo) &&
+       self->fMethodInfo() == other->fMethodInfo()) &&
       ((IsPseudoFunc(self) && IsPseudoFunc(other)) ||
-       self->fSelf == other->fSelf)) {
+       self->fSelf() == other->fSelf())) {
     Py_RETURN_TRUE;
   }
   Py_RETURN_FALSE;
@@ -988,7 +968,7 @@ static PyObject* mp_reflex(CPPOverload* pymeth, PyObject* args) {
                         &format))
     return nullptr;
 
-  return pymeth->fMethodInfo->fMethods[0]->Reflex(request, format);
+  return pymeth->fMethodInfo()->fMethods[0]->Reflex(request, format);
 }
 
 //----------------------------------------------------------------------------
@@ -1004,58 +984,42 @@ static PyMethodDef mp_methods[] = {
 } // unnamed namespace
 
 //= cpyrt method proxy type ===============================================
-PyTypeObject CPPOverload_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.CPPOverload", // tp_name
-    sizeof(CPPOverload),                           // tp_basicsize
-    0,                                             // tp_itemsize
-    (destructor)mp_dealloc,                        // tp_dealloc
-    offsetof(CPPOverload, fVectorCall),
-    0,                              // tp_getattr
-    0,                              // tp_setattr
-    0,                              // tp_as_async / tp_compare
-    0,                              // tp_repr
-    0,                              // tp_as_number
-    0,                              // tp_as_sequence
-    0,                              // tp_as_mapping
-    (hashfunc)mp_hash,              // tp_hash
-    (ternaryfunc)PyVectorcall_Call, // tp_call
-    (reprfunc)mp_str,               // tp_str
-    0,                              // tp_getattro
-    0,                              // tp_setattro
-    0,                              // tp_as_buffer
+PyTypeObject* CPPOverload_Type = nullptr;
+
+static PyMemberDef mp_members[] = {{"__vectorcalloffset__", Py_T_PYSSIZET,
+                                    offsetof(CPPOverload::Data, fVectorCall),
+                                    Py_READONLY | Py_RELATIVE_OFFSET, nullptr},
+                                   {nullptr, 0, 0, 0, nullptr}};
+
+static PyType_Slot mp_slots[] = {
+    {Py_tp_dealloc, (void*)mp_dealloc},
+    {Py_tp_hash, (void*)mp_hash},
+    {Py_tp_call, (void*)PyVectorcall_Call},
+    {Py_tp_str, (void*)mp_str},
+    // no Py_tp_doc: for a heap type, it would take precedence over the
+    // __doc__ getter of the instances
+    {Py_tp_traverse, (void*)mp_traverse},
+    {Py_tp_clear, (void*)mp_clear},
+    {Py_tp_richcompare, (void*)mp_richcompare},
+    {Py_tp_methods, (void*)mp_methods},
+    {Py_tp_members, (void*)mp_members},
+    {Py_tp_getset, (void*)mp_getset},
+    {Py_tp_descr_get, (void*)mp_descr_get},
+    {Py_tp_new, (void*)mp_new},
+    {0, nullptr}};
+
+static PyType_Spec mp_spec = {
+    "cppjit.CPPOverload", -(int)sizeof(CPPOverload::Data), 0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_HAVE_VECTORCALL |
-        Py_TPFLAGS_METHOD_DESCRIPTOR, // tp_flags
-    "cppjit method proxy (internal)", // tp_doc
-    (traverseproc)mp_traverse,        // tp_traverse
-    (inquiry)mp_clear,                // tp_clear
-    (richcmpfunc)mp_richcompare,      // tp_richcompare
-    0,                                // tp_weaklistoffset
-    0,                                // tp_iter
-    0,                                // tp_iternext
-    mp_methods,                       // tp_methods
-    0,                                // tp_members
-    mp_getset,                        // tp_getset
-    0,                                // tp_base
-    0,                                // tp_dict
-    (descrgetfunc)mp_descr_get,       // tp_descr_get
-    0,                                // tp_descr_set
-    0,                                // tp_dictoffset
-    0,                                // tp_init
-    0,                                // tp_alloc
-    (newfunc)mp_new,                  // tp_new
-    0,                                // tp_free
-    0,                                // tp_is_gc
-    0,                                // tp_bases
-    0,                                // tp_mro
-    0,                                // tp_cache
-    0,                                // tp_subclasses
-    0,                                // tp_weaklist
-    0,                                // tp_del
-    0,                                // tp_version_tag
-    0,                                // tp_finalize
-    0                                 // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+        Py_TPFLAGS_METHOD_DESCRIPTOR | Py_TPFLAGS_IMMUTABLETYPE,
+    mp_slots};
+
+//----------------------------------------------------------------------------
+bool CPPOverload_InitType(PyObject* module) {
+  CPPOverload_Type =
+      Utility::CreateType(module, &mp_spec, nullptr, nullptr, "CPPOverload");
+  return CPPOverload_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt
 
@@ -1063,13 +1027,13 @@ PyTypeObject CPPOverload_Type = {
 void cpyrt::CPPOverload::Set(const std::string& name,
                              std::vector<PyCallable*>& methods) {
   // Fill in the data of a freshly created method proxy.
-  fMethodInfo->fName = name;
-  fMethodInfo->fMethods.swap(methods);
-  fMethodInfo->fFlags &= ~CallContext::kIsSorted;
+  fMethodInfo()->fName = name;
+  fMethodInfo()->fMethods.swap(methods);
+  fMethodInfo()->fFlags &= ~CallContext::kIsSorted;
 
   // special case: all constructors are considered creators by default
   if (name == "__init__")
-    fMethodInfo->fFlags |=
+    fMethodInfo()->fFlags |=
         (CallContext::kIsCreator | CallContext::kIsConstructor);
 
   // special case, in heuristics mode also tag *Clone* methods as creators. Only
@@ -1082,30 +1046,30 @@ void cpyrt::CPPOverload::Set(const std::string& name,
       name_maybe_template = name_maybe_template.substr(0, begin_template);
     }
     if (name_maybe_template.find("Clone") != std::string_view::npos) {
-      fMethodInfo->fFlags |= CallContext::kIsCreator;
+      fMethodInfo()->fFlags |= CallContext::kIsCreator;
     }
   }
 
-  fVectorCall = (vectorcallfunc)mp_vectorcall;
+  fVectorCall() = (vectorcallfunc)mp_vectorcall;
 }
 
 //----------------------------------------------------------------------------
 void cpyrt::CPPOverload::AdoptMethod(PyCallable* pc) {
   // Fill in the data of a freshly created method proxy.
-  fMethodInfo->fMethods.push_back(pc);
-  fMethodInfo->fFlags &= ~CallContext::kIsSorted;
+  fMethodInfo()->fMethods.push_back(pc);
+  fMethodInfo()->fFlags &= ~CallContext::kIsSorted;
 }
 
 //----------------------------------------------------------------------------
 void cpyrt::CPPOverload::MergeOverload(CPPOverload* meth) {
   if (!HasMethods()) // if fresh method being filled: also copy flags
-    fMethodInfo->fFlags = meth->fMethodInfo->fFlags;
-  fMethodInfo->fMethods.insert(fMethodInfo->fMethods.end(),
-                               meth->fMethodInfo->fMethods.begin(),
-                               meth->fMethodInfo->fMethods.end());
-  fMethodInfo->fFlags &= ~CallContext::kIsSorted;
-  meth->fMethodInfo->fDispatchMap.clear();
-  meth->fMethodInfo->fMethods.clear();
+    fMethodInfo()->fFlags = meth->fMethodInfo()->fFlags;
+  fMethodInfo()->fMethods.insert(fMethodInfo()->fMethods.end(),
+                                 meth->fMethodInfo()->fMethods.begin(),
+                                 meth->fMethodInfo()->fMethods.end());
+  fMethodInfo()->fFlags &= ~CallContext::kIsSorted;
+  meth->fMethodInfo()->fDispatchMap.clear();
+  meth->fMethodInfo()->fMethods.clear();
 }
 
 //----------------------------------------------------------------------------
@@ -1121,7 +1085,7 @@ PyObject* cpyrt::CPPOverload::FindOverload(const std::string& signature,
     sig1.erase(std::remove(sig1.begin(), sig1.end(), ' '), std::end(sig1));
   }
 
-  CPPOverload::Methods_t& methods = fMethodInfo->fMethods;
+  CPPOverload::Methods_t& methods = fMethodInfo()->fMethods;
   for (auto& meth : methods) {
     bool found = accept_any;
     if (!found) {
@@ -1153,13 +1117,13 @@ PyObject* cpyrt::CPPOverload::FindOverload(const std::string& signature,
         newmeth = mp_new(nullptr, nullptr, nullptr);
         CPPOverload::Methods_t vec;
         vec.push_back(meth->Clone());
-        newmeth->Set(fMethodInfo->fName, vec);
+        newmeth->Set(fMethodInfo()->fName, vec);
 
-        if (fSelf) {
-          Py_INCREF(fSelf);
-          newmeth->fSelf = fSelf;
+        if (fSelf()) {
+          Py_INCREF(fSelf());
+          newmeth->fSelf() = fSelf();
         }
-        newmeth->fMethodInfo->fFlags = fMethodInfo->fFlags;
+        newmeth->fMethodInfo()->fFlags = fMethodInfo()->fFlags;
       } else
         newmeth->AdoptMethod(meth->Clone());
 
@@ -1179,7 +1143,7 @@ PyObject* cpyrt::CPPOverload::FindOverload(PyObject* args_tuple,
                                            int want_const) {
   Py_ssize_t n = PyTuple_Size(args_tuple);
 
-  CPPOverload::Methods_t& methods = fMethodInfo->fMethods;
+  CPPOverload::Methods_t& methods = fMethodInfo()->fMethods;
 
   // This value is set based on the maximum penalty in
   // interop::CompareMethodArgType
@@ -1228,13 +1192,13 @@ PyObject* cpyrt::CPPOverload::FindOverload(PyObject* args_tuple,
   CPPOverload* newmeth = mp_new(nullptr, nullptr, nullptr);
   CPPOverload::Methods_t vec;
   vec.push_back(methods[best_method]->Clone());
-  newmeth->Set(fMethodInfo->fName, vec);
+  newmeth->Set(fMethodInfo()->fName, vec);
 
-  if (fSelf) {
-    Py_INCREF(fSelf);
-    newmeth->fSelf = fSelf;
+  if (fSelf()) {
+    Py_INCREF(fSelf());
+    newmeth->fSelf() = fSelf();
   }
-  newmeth->fMethodInfo->fFlags = fMethodInfo->fFlags;
+  newmeth->fMethodInfo()->fFlags = fMethodInfo()->fFlags;
 
   return (PyObject*)newmeth;
 }
@@ -1249,5 +1213,3 @@ cpyrt::CPPOverload::MethodInfo_t::~MethodInfo_t() {
   delete fRefCount;
   Py_XDECREF(fDoc);
 }
-
-// TODO: something like PyMethod_Fini to clear up the free_list

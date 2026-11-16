@@ -65,7 +65,7 @@ static PyObject* CreateNewCppProxyClass(interop::TCppScope_t klass,
   // one, so pre-empt the default setting by placing the property there.
   static PyObject* sModuleProperty = [] {
     PyObject* dct =
-        PyObject_GetAttr((PyObject*)&CPPScope_Type, PyStrings::gDict);
+        PyObject_GetAttr((PyObject*)CPPScope_Type, PyStrings::gDict);
     PyObject* prop = dct ? PyObject_GetItem(dct, PyStrings::gModule) : nullptr;
     Py_XDECREF(dct);
     return prop; // reference kept
@@ -88,8 +88,8 @@ static PyObject* CreateNewCppProxyClass(interop::TCppScope_t klass,
 
   // create actual class
   args = Py_BuildValue("sO{}", name.c_str(), pybases);
-  PyObject* pyclass =
-      ((PyTypeObject*)pymeta)->tp_new((PyTypeObject*)pymeta, args, nullptr);
+  PyObject* pyclass = GetSlot<newfunc>((PyTypeObject*)pymeta, Py_tp_new)(
+      (PyTypeObject*)pymeta, args, nullptr);
 
   Py_DECREF(args);
   Py_DECREF(pymeta);
@@ -187,9 +187,10 @@ static int BuildScopeProxyDict(interop::TCppScope_t scope, PyObject* pyclass,
   typedef std::unordered_map<std::string, Callables_t> CallableCache_t;
   CallableCache_t cache;
 
-  // bypass custom __getattr__ for efficiency
-  getattrofunc oldgetattro = Py_TYPE(pyclass)->tp_getattro;
-  Py_TYPE(pyclass)->tp_getattro = PyType_Type.tp_getattro;
+  // bypass custom __getattr__ for efficiency (see meta_getattro)
+  uint32_t& scopeflags = ((CPPScope*)pyclass)->fFlags();
+  bool wasBuilding = scopeflags & CPPScope::kIsBuilding;
+  scopeflags |= CPPScope::kIsBuilding;
 
   // functions in namespaces are properly found through lazy lookup, so do not
   // create them until needed (the same is not true for data members)
@@ -363,7 +364,7 @@ static int BuildScopeProxyDict(interop::TCppScope_t scope, PyObject* pyclass,
   if (!hasConstructor) {
     PyCallable* defctor = nullptr;
     if (!isComplete) {
-      ((CPPScope*)pyclass)->fFlags |= CPPScope::kIsInComplete;
+      ((CPPScope*)pyclass)->fFlags() |= CPPScope::kIsInComplete;
       defctor =
           new CPPIncompleteClassConstructor(scope, interop::TCppMethod_t{});
     } else if (interop::IsAbstract(scope)) {
@@ -462,7 +463,8 @@ static int BuildScopeProxyDict(interop::TCppScope_t scope, PyObject* pyclass,
   }
 
   // restore custom __getattr__
-  Py_TYPE(pyclass)->tp_getattro = oldgetattro;
+  if (!wasBuilding)
+    scopeflags &= ~CPPScope::kIsBuilding;
 
   // all ok, done
   return 0;
@@ -518,8 +520,8 @@ static PyObject* BuildCppClassBases(interop::TCppScope_t klass) {
 
   // build all the bases
   if (nbases == 0) {
-    Py_INCREF((PyObject*)(void*)&CPPInstance_Type);
-    PyTuple_SET_ITEM(pybases, 0, (PyObject*)(void*)&CPPInstance_Type);
+    Py_INCREF((PyObject*)(void*)CPPInstance_Type);
+    PyTuple_SET_ITEM(pybases, 0, (PyObject*)(void*)CPPInstance_Type);
   } else {
     for (std::deque<interop::TCppScope_t>::size_type ibase = 0; ibase < nbases;
          ++ibase) {
@@ -535,10 +537,10 @@ static PyObject* BuildCppClassBases(interop::TCppScope_t klass) {
     // special case, if true python types enter the hierarchy, make sure that
     // the first base seen is still the CPPInstance_Type
     if (!PyObject_IsSubclass(PyTuple_GET_ITEM(pybases, 0),
-                             (PyObject*)&CPPInstance_Type)) {
+                             (PyObject*)CPPInstance_Type)) {
       PyObject* newpybases = PyTuple_New(nbases + 1);
-      Py_INCREF((PyObject*)(void*)&CPPInstance_Type);
-      PyTuple_SET_ITEM(newpybases, 0, (PyObject*)(void*)&CPPInstance_Type);
+      Py_INCREF((PyObject*)(void*)CPPInstance_Type);
+      PyTuple_SET_ITEM(newpybases, 0, (PyObject*)(void*)CPPInstance_Type);
       for (int ibase = 0; ibase < (int)nbases; ++ibase) {
         PyObject* pyclass = PyTuple_GET_ITEM(pybases, ibase);
         Py_INCREF(pyclass);
@@ -612,7 +614,7 @@ PyObject* cpyrt::CreateScopeProxy(const std::string& name, PyObject* parent,
   interop::TCppScope_t parent_scope;
   if (parent) {
     if (CPPScope_Check(parent))
-      parent_scope = ((CPPScope*)parent)->fCppType;
+      parent_scope = ((CPPScope*)parent)->fCppType();
     else {
       PyObject* parname = PyObject_GetAttr(parent, PyStrings::gName);
       if (!parname) {
@@ -671,7 +673,7 @@ PyObject* cpyrt::CreateScopeProxy(interop::TCppScope_t scope, PyObject* parent,
 
   interop::TCppScope_t parent_scope = nullptr;
   if (CPPScope_Check(parent))
-    parent_scope = ((CPPScope*)parent)->fCppType;
+    parent_scope = ((CPPScope*)parent)->fCppType();
   if (!parent_scope)
     parent_scope = interop::GetParentScope(scope);
 
@@ -758,10 +760,11 @@ PyObject* cpyrt::CreateScopeProxy(interop::TCppScope_t scope, PyObject* parent,
     }
 
     // store a ref from cppjit scope id to new python class
-    if (pyscope && !(((CPPScope*)pyscope)->fFlags & CPPScope::kIsInComplete)) {
+    if (pyscope &&
+        !(((CPPScope*)pyscope)->fFlags() & CPPScope::kIsInComplete)) {
       gPyClasses[scope] = PyWeakref_NewRef(pyscope, nullptr);
 
-      if (!(((CPPScope*)pyscope)->fFlags & CPPScope::kIsNamespace)) {
+      if (!(((CPPScope*)pyscope)->fFlags() & CPPScope::kIsNamespace)) {
         // add python-style features to classes only
         if (!Pythonize(pyscope, scope)) {
           Py_DECREF(pyscope);
@@ -782,7 +785,7 @@ PyObject* cpyrt::CreateScopeProxy(interop::TCppScope_t scope, PyObject* parent,
   }
 
   // store on parent if found/created and complete
-  if (pyscope && !(((CPPScope*)pyscope)->fFlags & CPPScope::kIsInComplete)) {
+  if (pyscope && !(((CPPScope*)pyscope)->fFlags() & CPPScope::kIsInComplete)) {
     // FIXME: This is to mimic original behaviour. Still required?
     if (interop::IsTemplateInstantiation(scope))
       name = interop::GetScopedFinalName(scope);
@@ -806,7 +809,7 @@ PyObject* cpyrt::CreateExcScopeProxy(PyObject* pyscope, PyObject* pyname,
 
   // start with creation of CPPExcInstance type base classes
   std::deque<interop::TCppScope_t> uqb;
-  CollectUniqueBases(((CPPScope*)pyscope)->fCppType, uqb);
+  CollectUniqueBases(((CPPScope*)pyscope)->fCppType(), uqb);
   size_t nbases = uqb.size();
 
   // Support for multiple bases actually can not actually work as-is: the reason
@@ -823,8 +826,8 @@ PyObject* cpyrt::CreateExcScopeProxy(PyObject* pyscope, PyObject* pyname,
 
   PyObject* pybases = PyTuple_New(1);
   if (nbases == 0) {
-    Py_INCREF((PyObject*)(void*)&CPPExcInstance_Type);
-    PyTuple_SET_ITEM(pybases, 0, (PyObject*)(void*)&CPPExcInstance_Type);
+    Py_INCREF((PyObject*)(void*)CPPExcInstance_Type);
+    PyTuple_SET_ITEM(pybases, 0, (PyObject*)(void*)CPPExcInstance_Type);
   } else {
     PyObject* best_base = nullptr;
 
@@ -847,7 +850,7 @@ PyObject* cpyrt::CreateExcScopeProxy(PyObject* pyscope, PyObject* pyname,
         return nullptr;
       }
 
-      if (PyType_IsSubtype((PyTypeObject*)excbase, &CPPExcInstance_Type)) {
+      if (PyType_IsSubtype((PyTypeObject*)excbase, CPPExcInstance_Type)) {
         Py_XDECREF(best_base);
         best_base = excbase;
 
@@ -876,7 +879,8 @@ PyObject* cpyrt::CreateExcScopeProxy(PyObject* pyscope, PyObject* pyname,
                  PyObject_GetAttr(pyscope, PyStrings::gModule));
 
   // create the actual exception class
-  PyObject* exc_pyscope = PyType_Type.tp_new(&PyType_Type, args, nullptr);
+  PyObject* exc_pyscope =
+      GetSlot<newfunc>(&PyType_Type, Py_tp_new)(&PyType_Type, args, nullptr);
   Py_DECREF(args);
   Py_DECREF(pybases);
 
@@ -908,12 +912,12 @@ PyObject* cpyrt::BindCppObjectNoCast(interop::TCppObject_t address,
   // check whether the object to be bound is a smart pointer that needs
   // embedding
   PyObject* smart_type = (!(flags & CPPInstance::kNoWrapConv) &&
-                          (((CPPClass*)pyclass)->fFlags & CPPScope::kIsSmart))
+                          (((CPPClass*)pyclass)->fFlags() & CPPScope::kIsSmart))
                              ? pyclass
                              : nullptr;
   if (smart_type) {
     interop::TCppScope_t underlying =
-        ((CPPSmartClass*)smart_type)->fUnderlyingType;
+        ((CPPSmartClass*)smart_type)->fUnderlyingType();
 
     // Downcast the underlying object to its actual (most derived) class, as
     // BindCppObject does for raw pointers, but only when the cast is safe:
@@ -926,7 +930,7 @@ PyObject* cpyrt::BindCppObjectNoCast(interop::TCppObject_t address,
     //    inheritance).
     if (address && !isRef) {
       if (void* deref =
-              interop::CallR(((CPPSmartClass*)smart_type)->fDereferencer,
+              interop::CallR(((CPPSmartClass*)smart_type)->fDereferencer(),
                              address, 0, nullptr)) {
         interop::TCppScope_t clActual =
             interop::GetActualClass(underlying, deref);
@@ -965,7 +969,7 @@ PyObject* cpyrt::BindCppObjectNoCast(interop::TCppObject_t address,
           r_address ==
               (smart_type ? o_pyobj->GetObjectRaw() : o_pyobj->GetObject()) &&
           (!(flags & CPPInstance::kIsPtrPtr) ||
-           (o_pyobj->fFlags & CPPInstance::kIsReference))) {
+           (o_pyobj->fFlags() & CPPInstance::kIsReference))) {
         Py_DECREF(pyclass);
         return oldPyObject;
       } else { // reference or naked v.s. smart pointer mismatch
@@ -976,8 +980,8 @@ PyObject* cpyrt::BindCppObjectNoCast(interop::TCppObject_t address,
 
   // instantiate an object of this class
   PyObject* args = PyTuple_New(0);
-  CPPInstance* pyobj = (CPPInstance*)((PyTypeObject*)pyclass)
-                           ->tp_new((PyTypeObject*)pyclass, args, nullptr);
+  CPPInstance* pyobj = (CPPInstance*)GetSlot<newfunc>(
+      (PyTypeObject*)pyclass, Py_tp_new)((PyTypeObject*)pyclass, args, nullptr);
   Py_DECREF(args);
 
   // bind, register and return if successful
@@ -1001,10 +1005,10 @@ PyObject* cpyrt::BindCppObjectNoCast(interop::TCppObject_t address,
 
   // successful completion; wrap exception options to make them raiseable,
   // normal return otherwise
-  if (((CPPClass*)pyclass)->fFlags & CPPScope::kIsException) {
-    PyObject* exc_obj =
-        CPPExcInstance_Type.tp_new(&CPPExcInstance_Type, nullptr, nullptr);
-    ((CPPExcInstance*)exc_obj)->fCppInstance = (PyObject*)pyobj;
+  if (((CPPClass*)pyclass)->fFlags() & CPPScope::kIsException) {
+    PyObject* exc_obj = GetSlot<newfunc>(CPPExcInstance_Type, Py_tp_new)(
+        CPPExcInstance_Type, nullptr, nullptr);
+    ((CPPExcInstance*)exc_obj)->fCppInstance() = (PyObject*)pyobj;
     Py_DECREF(pyclass);
     return exc_obj;
   }

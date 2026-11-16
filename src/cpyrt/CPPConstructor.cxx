@@ -81,7 +81,7 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
     return nullptr;
   }
 
-  const auto cppScopeFlags = ((CPPScope*)Py_TYPE(self))->fFlags;
+  const auto cppScopeFlags = ((CPPScope*)Py_TYPE(self))->fFlags();
 
   // Do nothing if the constructor is explicit and we are in an implicit
   // conversion context. See also the ConvertImplicit() helper in
@@ -122,7 +122,7 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
       return nullptr;
     }
 
-    if (!(((CPPClass*)dispproxy)->fFlags & CPPScope::kIsPython)) {
+    if (!(((CPPClass*)dispproxy)->fFlags() & CPPScope::kIsPython)) {
       PyErr_SetString(PyExc_TypeError,
                       const_cast<char*>(("constructor for " +
                                          interop::GetScopedFinalName(disp) +
@@ -168,16 +168,16 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
     self->Set((void*)address);
 
     // mark as actual to prevent needless auto-casting and register on its class
-    self->fFlags |= CPPInstance::kIsActual;
-    if (!(((CPPClass*)Py_TYPE(self))->fFlags & CPPScope::kIsSmart))
+    self->fFlags() |= CPPInstance::kIsActual;
+    if (!(((CPPClass*)Py_TYPE(self))->fFlags() & CPPScope::kIsSmart))
       MemoryRegulator::RegisterPyObject(self,
                                         interop::TCppObject_t((void*)address));
 
     // handling smart types this way is deeply fugly, but if CPPInstance sets
     // the proper types in op_new first, then the wrong init is called
-    if (((CPPClass*)Py_TYPE(self))->fFlags & CPPScope::kIsSmart) {
+    if (((CPPClass*)Py_TYPE(self))->fFlags() & CPPScope::kIsSmart) {
       PyObject* pyclass =
-          CreateScopeProxy(((CPPSmartClass*)Py_TYPE(self))->fUnderlyingType);
+          CreateScopeProxy(((CPPSmartClass*)Py_TYPE(self))->fUnderlyingType());
       if (pyclass) {
         self->SetSmart((PyObject*)Py_TYPE(self));
         Py_DECREF((PyObject*)Py_TYPE(self));

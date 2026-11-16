@@ -25,6 +25,10 @@ using namespace cppjit;
 #include <string.h>
 #include <utility>
 
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
+
 //- data _____________________________________________________________________
 typedef std::unordered_map<std::string, std::string> TC2POperatorMapping_t;
 static TC2POperatorMapping_t gC2POperatorMapping;
@@ -282,7 +286,7 @@ cpyrt::PyCallable* cpyrt::Utility::FindUnaryOperator(PyObject* pyclass,
     return nullptr;
 
   CPPClass* klass = (CPPClass*)pyclass;
-  const std::string& lcname = interop::GetScopedFinalName(klass->fCppType);
+  const std::string& lcname = interop::GetScopedFinalName(klass->fCppType());
   interop::TCppScope_t scope =
       interop::GetScope(TypeManip::extract_namespace(lcname));
   return FindBinaryOperator(lcname, "", op, scope, false);
@@ -478,18 +482,18 @@ static bool AddTypeName(std::string& tmpl_name, PyObject* tn, PyObject* arg,
   }
 
   if (CPPScope_Check(tn)) {
-    auto cpp_type = interop::GetScopedFinalName(((CPPClass*)tn)->fCppType);
+    auto cpp_type = interop::GetScopedFinalName(((CPPClass*)tn)->fCppType());
     tmpl_name.append(full_scope(cpp_type));
     if (arg) {
       // try to specialize the type match for the given object
       CPPInstance* pyobj = (CPPInstance*)arg;
       if (CPPInstance_Check(pyobj)) {
-        if (pyobj->fFlags & CPPInstance::kIsRValue)
+        if (pyobj->fFlags() & CPPInstance::kIsRValue)
           tmpl_name.append("&&");
         else {
           if (pcnt)
             *pcnt += 1;
-          if ((pyobj->fFlags & CPPInstance::kIsReference) || pref == kPointer)
+          if ((pyobj->fFlags() & CPPInstance::kIsReference) || pref == kPointer)
             tmpl_name.push_back('*');
           else if (pref != kValue)
             tmpl_name.push_back('&');
@@ -500,7 +504,7 @@ static bool AddTypeName(std::string& tmpl_name, PyObject* tn, PyObject* arg,
     return true;
   }
 
-  if (tn == (PyObject*)&CPPOverload_Type) {
+  if (tn == (PyObject*)CPPOverload_Type) {
     PyObject* tpName = arg ? PyObject_GetAttr(arg, PyStrings::gCppName)
                            : PyUnicode_FromString("void* (*)(...)");
     tmpl_name.append(PyUnicode_AsUTF8(tpName));
@@ -738,17 +742,17 @@ static bool AddTypeName(std::vector<Cpp::TemplateArgInfo>& types, PyObject* tn,
   }
 
   if (CPPScope_Check(tn)) {
-    auto cpp_type = interop::GetTypeFromScope(((CPPClass*)tn)->fCppType);
+    auto cpp_type = interop::GetTypeFromScope(((CPPClass*)tn)->fCppType());
     if (arg) {
       // try to specialize the type match for the given object
       CPPInstance* pyobj = (CPPInstance*)arg;
       if (CPPInstance_Check(pyobj)) {
-        if (pyobj->fFlags & CPPInstance::kIsRValue)
+        if (pyobj->fFlags() & CPPInstance::kIsRValue)
           cpp_type = interop::GetReferencedType(cpp_type, /*rvalue=*/true);
         else {
           if (pcnt)
             *pcnt += 1;
-          if ((pyobj->fFlags & CPPInstance::kIsReference) || pref == kPointer)
+          if ((pyobj->fFlags() & CPPInstance::kIsReference) || pref == kPointer)
             cpp_type = interop::GetPointerType(cpp_type);
           else if (pref != kValue)
             cpp_type = interop::GetReferencedType(cpp_type, /*rvalue=*/false);
@@ -759,7 +763,7 @@ static bool AddTypeName(std::vector<Cpp::TemplateArgInfo>& types, PyObject* tn,
     return true;
   }
 
-  if (tn == (PyObject*)&CPPOverload_Type) {
+  if (tn == (PyObject*)CPPOverload_Type) {
     PyObject* tpName = arg ? PyObject_GetAttr(arg, PyStrings::gCppName)
                            : PyUnicode_FromString("void* (*)(...)");
     types.push_back(interop::GetType(PyUnicode_AsUTF8(tpName),
@@ -1135,7 +1139,7 @@ PyObject* cpyrt::Utility::FuncPtr2StdFunction(const std::string& retType,
 
   if (func) { // prevent moving this func object, since then it can not be
               // reused
-    ((CPPInstance*)func)->fFlags |= CPPInstance::kIsLValue;
+    ((CPPInstance*)func)->fFlags() |= CPPInstance::kIsLValue;
     Py_INCREF(func); // TODO: use weak? The C++ maker doesn't go away either
     sStdFuncLookup[address] = func;
   }
@@ -1161,6 +1165,51 @@ bool cpyrt::Utility::InitProxy(PyObject* module, PyTypeObject* pytype,
 
   // declare success
   return true;
+}
+
+//----------------------------------------------------------------------------
+PyTypeObject* cpyrt::Utility::CreateType(PyObject* module, PyType_Spec* spec,
+                                         PyTypeObject* base, PyTypeObject* meta,
+                                         const char* name) {
+  // Create a proxy type for use by python from its spec, and add it to the
+  // module if named. Returns a new reference, or nullptr on failure.
+  PyTypeObject* pytype =
+      (PyTypeObject*)PyType_FromMetaclass(meta, module, spec, (PyObject*)base);
+  if (!pytype)
+    return nullptr;
+
+  if (name && PyModule_AddObjectRef(module, name, (PyObject*)pytype) < 0) {
+    Py_DECREF(pytype);
+    return nullptr;
+  }
+
+  return pytype;
+}
+
+//----------------------------------------------------------------------------
+bool cpyrt::Utility::IsTemporary(PyObject* pyobject) {
+#ifndef Py_LIMITED_API
+#if PY_VERSION_HEX >= 0x030e0000
+  return PyUnstable_Object_IsUniqueReferencedTemporary(pyobject);
+#else
+  return Py_REFCNT(pyobject) <= 1;
+#endif
+#else
+  // Since Python 3.14, the interpreter passes borrowed references, so a
+  // reference count of 1 no longer identifies a temporary. The reliable check
+  // is an unstable API outside the stable ABI: resolve it at run time, and
+  // never move from the object if it is ever gone.
+  typedef int (*IsTemporary_t)(PyObject*);
+#ifndef _WIN32
+  static IsTemporary_t isTemporary = (IsTemporary_t)dlsym(
+      RTLD_DEFAULT, "PyUnstable_Object_IsUniqueReferencedTemporary");
+#else
+  static IsTemporary_t isTemporary = nullptr;
+#endif
+  if (isTemporary)
+    return isTemporary(pyobject);
+  return Py_Version < 0x030e0000 && Py_REFCNT(pyobject) <= 1;
+#endif
 }
 
 //----------------------------------------------------------------------------
@@ -1419,17 +1468,20 @@ Py_ssize_t cpyrt::Utility::GetBuffer(PyObject* pyobject, char tc, int size,
   }
 
   // attempt to retrieve pointer through old-style buffer interface
-  PyBufferProcs* bufprocs = Py_TYPE(pyobject)->tp_as_buffer;
-
-  PySequenceMethods* seqmeths = Py_TYPE(pyobject)->tp_as_sequence;
-  if (seqmeths != 0 && bufprocs != 0 && bufprocs->bf_getbuffer != 0) {
+  if (PyObject_CheckBuffer(pyobject)) {
+    lenfunc sq_length = GetSlot<lenfunc>(Py_TYPE(pyobject), Py_sq_length);
 
     // get the buffer
     Py_buffer bufinfo;
-    (*(bufprocs->bf_getbuffer))(pyobject, &bufinfo, PyBUF_WRITABLE);
-    buf = (char*)bufinfo.buf;
-    Py_ssize_t buflen = bufinfo.len;
-    PyBuffer_Release(&bufinfo);
+    Py_ssize_t buflen = 0;
+    if (PyObject_GetBuffer(pyobject, &bufinfo, PyBUF_WRITABLE) == 0) {
+      buf = (char*)bufinfo.buf;
+      buflen = bufinfo.len;
+      PyBuffer_Release(&bufinfo);
+    } else {
+      PyErr_Clear();
+      buf = nullptr;
+    }
 
     if (buf && check == true) {
       // determine buffer compatibility (use "buf" as a status flag)
@@ -1441,8 +1493,7 @@ Py_ssize_t cpyrt::Utility::GetBuffer(PyObject* pyobject, char tc, int size,
         if (!(cpytc == tc || (tc == '?' && cpytc == 'b')))
           buf = 0; // no match
         Py_DECREF(pytc);
-      } else if (seqmeths->sq_length &&
-                 (int)(buflen / (*(seqmeths->sq_length))(pyobject)) == size) {
+      } else if (sq_length && (int)(buflen / sq_length(pyobject)) == size) {
         // this is a gamble ... may or may not be ok, but that's for the user
         PyErr_Clear();
       } else if (buflen == size) {
@@ -1457,9 +1508,7 @@ Py_ssize_t cpyrt::Utility::GetBuffer(PyObject* pyobject, char tc, int size,
         PyObject* pyvalue2 = PyUnicode_FromFormat(
             "%s and given element size (%ld) do not match needed (%d)",
             PyUnicode_AsUTF8(error.fValue.get()),
-            seqmeths->sq_length
-                ? (long)(buflen / (*(seqmeths->sq_length))(pyobject))
-                : (long)buflen,
+            sq_length ? (long)(buflen / sq_length(pyobject)) : (long)buflen,
             size);
         error.fValue.reset(pyvalue2);
         RestorePyError(error);

@@ -3,6 +3,7 @@
 
 // Bindings
 #include "PyCallable.h"
+#include "Utility.h"
 
 // Standard
 #include <map>
@@ -23,13 +24,7 @@ inline uint64_t HashSignature(cpyrt_PyArgs_t args, size_t nargsf) {
     // the improved overloads for implicit conversions
     PyObject* pyobj = cpyrt_PyArgs_GET_ITEM(args, i);
     hash += (uint64_t)Py_TYPE(pyobj);
-#if PY_VERSION_HEX >= 0x030e0000
-    hash +=
-        (uint64_t)(PyUnstable_Object_IsUniqueReferencedTemporary(pyobj) ? 1
-                                                                        : 0);
-#else
-    hash += (uint64_t)(Py_REFCNT(pyobj) == 1 ? 1 : 0);
-#endif
+    hash += (uint64_t)(Utility::IsTemporary(pyobj) ? 1 : 0);
     hash += (hash << 10);
     hash ^= (hash >> 6);
   }
@@ -41,6 +36,11 @@ inline uint64_t HashSignature(cpyrt_PyArgs_t args, size_t nargsf) {
   return hash;
 }
 
+//- method proxy type ---------------------------------------------------------
+CPYRT_IMPORT PyTypeObject* CPPOverload_Type;
+
+// A CPPOverload pointer is the Python object itself; its data is kept in the
+// type data block of CPPOverload_Type, see TypeDataOffset.
 class CPPOverload {
 public:
   typedef std::vector<std::pair<uint64_t, PyCallable*>> DispatchMap_t;
@@ -70,41 +70,52 @@ public:
   void AdoptMethod(PyCallable* pc);
   void MergeOverload(CPPOverload* meth);
 
-  const std::string& GetName() const { return fMethodInfo->fName; }
-  bool HasMethods() const { return !fMethodInfo->fMethods.empty(); }
+  const std::string& GetName() const { return fMethodInfo()->fName; }
+  bool HasMethods() const { return !fMethodInfo()->fMethods.empty(); }
 
   // find a method based on the provided signature
   PyObject* FindOverload(const std::string& signature, int want_const = -1);
   PyObject* FindOverload(PyObject* args_tuple, int want_const = -1);
 
-public: // public, as the python C-API works with C structs
-  PyObject_HEAD CPPInstance*
-      fSelf; // must be first (same layout as TemplateProxy)
-  MethodInfo_t* fMethodInfo;
-  uint32_t fFlags;
-  vectorcallfunc fVectorCall;
+public:
+  struct Data {
+    CPPInstance* fSelf;
+    MethodInfo_t* fMethodInfo;
+    uint32_t fFlags;
+    vectorcallfunc fVectorCall;
+  };
+
+  static Data* GetData(const CPPOverload* self) {
+    return (Data*)sDataOffset.Get(self, CPPOverload_Type);
+  }
+
+  CPPInstance*& fSelf() const { return GetData(this)->fSelf; }
+  MethodInfo_t*& fMethodInfo() const { return GetData(this)->fMethodInfo; }
+  uint32_t& fFlags() const { return GetData(this)->fFlags; }
+  vectorcallfunc& fVectorCall() const { return GetData(this)->fVectorCall; }
 
 private:
   CPPOverload() = delete;
+  inline static TypeDataOffset sDataOffset;
 };
 
-//- method proxy type and type verification ----------------------------------
-CPYRT_IMPORT PyTypeObject CPPOverload_Type;
-
+//- method proxy type verification --------------------------------------------
 template <typename T> inline bool CPPOverload_Check(T* object) {
-  return object && PyObject_TypeCheck(object, &CPPOverload_Type);
+  return object && PyObject_TypeCheck((PyObject*)object, CPPOverload_Type);
 }
 
 template <typename T> inline bool CPPOverload_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &CPPOverload_Type;
+  return object && Py_TYPE((PyObject*)object) == CPPOverload_Type;
 }
+
+//- type initialization (at module load) --------------------------------------
+bool CPPOverload_InitType(PyObject* module);
 
 //- creation -----------------------------------------------------------------
 inline CPPOverload* CPPOverload_New(const std::string& name,
                                     std::vector<PyCallable*>& methods) {
   // Create and initialize a new method proxy from the overloads.
-  CPPOverload* pymeth = (CPPOverload*)CPPOverload_Type.tp_new(&CPPOverload_Type,
-                                                              nullptr, nullptr);
+  CPPOverload* pymeth = (CPPOverload*)NewInstance(CPPOverload_Type);
   pymeth->Set(name, methods);
   return pymeth;
 }

@@ -14,13 +14,13 @@ cpyrt::CPPOperator::CPPOperator(interop::TCppScope_t scope,
   // a bit silly but doing it this way allows decoupling the initialization
   // order
   if (name == "__mul__")
-    fStub = CPPInstance_Type.tp_as_number->nb_multiply;
+    fStub = GetSlot<binaryfunc>(CPPInstance_Type, Py_nb_multiply);
   else if (name == "__truediv__")
-    fStub = CPPInstance_Type.tp_as_number->nb_true_divide;
+    fStub = GetSlot<binaryfunc>(CPPInstance_Type, Py_nb_true_divide);
   else if (name == "__add__")
-    fStub = CPPInstance_Type.tp_as_number->nb_add;
+    fStub = GetSlot<binaryfunc>(CPPInstance_Type, Py_nb_add);
   else if (name == "__sub__")
-    fStub = CPPInstance_Type.tp_as_number->nb_subtract;
+    fStub = GetSlot<binaryfunc>(CPPInstance_Type, Py_nb_subtract);
   else
     fStub = nullptr;
 }

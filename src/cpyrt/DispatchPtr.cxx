@@ -63,7 +63,7 @@ cppjit::cpyrt::DispatchPtr::~DispatchPtr() {
   PythonGILRAII python_gil_raii;
   if (fPyWeakRef) {
     PyObject* pyobj = cpyrt_GetWeakRef(fPyWeakRef);
-    if (pyobj && ((CPPScope*)Py_TYPE(pyobj))->fFlags & CPPScope::kIsPython)
+    if (pyobj && ((CPPScope*)Py_TYPE(pyobj))->fFlags() & CPPScope::kIsPython)
       ((CPPInstance*)pyobj)->GetObjectRaw() = nullptr;
     Py_XDECREF(pyobj);
     Py_DECREF(fPyWeakRef);

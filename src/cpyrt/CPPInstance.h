@@ -10,9 +10,7 @@
 //////////////////////////////////////////////////////////////////////////////
 
 // Bindings
-#ifndef Py_LIMITED_API
 #include "CPPScope.h"
-#endif
 #include "CallContext.h" // for Parameter
 #include "CommonDefs.h"
 #include "cppjit_interop.h"
@@ -25,6 +23,11 @@ namespace cppjit::cpyrt {
 
 typedef std::vector<std::pair<ptrdiff_t, PyObject*>> CI_DatamemberCache_t;
 
+//- object proxy type ---------------------------------------------------------
+CPYRT_IMPORT PyTypeObject* CPPInstance_Type;
+
+// A CPPInstance pointer is the Python object itself; its data is kept in the
+// type data block of CPPInstance_Type, see TypeDataOffset.
 class CPPInstance {
 public:
   enum EFlags {
@@ -49,9 +52,18 @@ public:
     kIsMalloc = 0x10000, // is allocated with malloc
   };
 
-public: // public, as the python C-API works with C structs
-  PyObject_HEAD void* fObject;
-  uint32_t fFlags;
+public:
+  struct Data {
+    void* fObject;
+    uint32_t fFlags;
+  };
+
+  static Data* GetData(const CPPInstance* self) {
+    return (Data*)sDataOffset.Get(self, CPPInstance_Type);
+  }
+
+  void*& fObject() const { return GetData(this)->fObject; }
+  uint32_t& fFlags() const { return GetData(this)->fFlags; }
 
 public:
   // construction (never done directly)
@@ -61,12 +73,14 @@ public:
   CPPInstance* Copy(void* cppinst, PyTypeObject* target = nullptr);
 
   // state checking
-  bool IsExtended() const { return fFlags & kIsExtended; }
-  bool IsSmart() const { return fFlags & kIsSmartPtr; }
+  bool IsExtended() const { return fFlags() & kIsExtended; }
+  bool IsSmart() const { return fFlags() & kIsSmartPtr; }
 
   // access to C++ pointer and type
   void* GetObject();
-  void*& GetObjectRaw() { return IsExtended() ? *(void**)fObject : fObject; }
+  void*& GetObjectRaw() {
+    return IsExtended() ? *(void**)fObject() : fObject();
+  }
   interop::TCppScope_t ObjectIsA(bool check_smart = true) const;
 
   // memory management: ownership of the underlying C++ object
@@ -97,13 +111,15 @@ public:
 private:
   void CreateExtension();
   void* GetExtendedObject();
+
+  inline static TypeDataOffset sDataOffset;
 };
 
 //- public methods -----------------------------------------------------------
 inline void CPPInstance::Set(void* address, EFlags flags) {
   // Initialize the proxy with the pointer value 'address.'
   if (flags != kDefault)
-    fFlags = flags;
+    fFlags() = flags;
   GetObjectRaw() = address;
 }
 
@@ -111,39 +127,33 @@ inline void CPPInstance::Set(void* address, EFlags flags) {
 inline void* CPPInstance::GetObject() {
   // Retrieve a pointer to the held C++ object.
   if (!IsExtended()) {
-    if (fObject && (fFlags & kIsReference))
-      return *(reinterpret_cast<void**>(fObject));
+    if (fObject() && (fFlags() & kIsReference))
+      return *(reinterpret_cast<void**>(fObject()));
     else
-      return fObject; // may be null
+      return fObject(); // may be null
   } else
     return GetExtendedObject();
 }
 
-#ifndef Py_LIMITED_API
 //----------------------------------------------------------------------------
 inline interop::TCppScope_t CPPInstance::ObjectIsA(bool check_smart) const {
   // Retrieve the C++ type identifier (or raw type if smart).
   if (check_smart || !IsSmart())
-    return ((CPPClass*)Py_TYPE(this))->fCppType;
+    return ((CPPClass*)Py_TYPE((PyObject*)this))->fCppType();
   return GetSmartIsA();
 }
-#endif
 
-//- object proxy type and type verification ----------------------------------
-CPYRT_IMPORT PyTypeObject CPPInstance_Type;
-
-#ifndef Py_LIMITED_API
+//- object proxy type verification --------------------------------------------
 template <typename T> inline bool CPPInstance_Check(T* object) {
-  // Short-circuit the type check by checking tp_new which all generated
-  // subclasses of CPPInstance inherit.
-  return object && (Py_TYPE(object)->tp_new == CPPInstance_Type.tp_new ||
-                    PyObject_TypeCheck(object, &CPPInstance_Type));
+  return object && PyObject_TypeCheck((PyObject*)object, CPPInstance_Type);
 }
-#endif
 
 template <typename T> inline bool CPPInstance_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &CPPInstance_Type;
+  return object && Py_TYPE((PyObject*)object) == CPPInstance_Type;
 }
+
+//- type initialization (at module load) --------------------------------------
+bool CPPInstance_InitType(PyObject* module);
 
 //- helper for memory regulation (no PyTypeObject equiv. member in p2.2) -----
 void op_dealloc_nofree(CPPInstance*);

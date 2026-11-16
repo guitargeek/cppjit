@@ -20,9 +20,9 @@ using namespace cppjit;
 namespace cppjit::cpyrt {
 
 static inline std::string targs2str(TemplateProxy* pytmpl) {
-  if (!pytmpl || !pytmpl->fTemplateArgs)
+  if (!pytmpl || !pytmpl->fTemplateArgs())
     return "";
-  return PyUnicode_AsUTF8(pytmpl->fTemplateArgs);
+  return PyUnicode_AsUTF8(pytmpl->fTemplateArgs());
 }
 
 //----------------------------------------------------------------------------
@@ -52,26 +52,27 @@ TemplateInfo::~TemplateInfo() {
 void TemplateProxy::MergeOverload(CPPOverload* mp) {
   // Store overloads of this templated method.
   bool isGreedy = false;
-  for (auto pc : mp->fMethodInfo->fMethods) {
+  for (auto pc : mp->fMethodInfo()->fMethods) {
     if (pc->IsGreedy()) {
       isGreedy = true;
       break;
     }
   }
 
-  CPPOverload* cppol = isGreedy ? fTI->fLowPriority : fTI->fNonTemplated;
+  CPPOverload* cppol = isGreedy ? fTI()->fLowPriority : fTI()->fNonTemplated;
   cppol->MergeOverload(mp);
 }
 
 void TemplateProxy::AdoptMethod(PyCallable* pc) {
   // Store overload of this templated method.
-  CPPOverload* cppol = pc->IsGreedy() ? fTI->fLowPriority : fTI->fNonTemplated;
+  CPPOverload* cppol =
+      pc->IsGreedy() ? fTI()->fLowPriority : fTI()->fNonTemplated;
   cppol->AdoptMethod(pc);
 }
 
 void TemplateProxy::AdoptTemplate(PyCallable* pc) {
   // Store known template methods.
-  fTI->fTemplated->AdoptMethod(pc);
+  fTI()->fTemplated->AdoptMethod(pc);
 }
 
 //----------------------------------------------------------------------------
@@ -83,16 +84,16 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 
   // adjust arguments for self if this is a rebound global function
   PyObject* self = nullptr;
-  bool isNS = (((CPPScope*)fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
-  bool isStaticMethod =
-      interop::IsStaticTemplate(((CPPScope*)fTI->fPyClass)->fCppType, fname);
+  bool isNS = (((CPPScope*)fTI()->fPyClass)->fFlags() & CPPScope::kIsNamespace);
+  bool isStaticMethod = interop::IsStaticTemplate(
+      ((CPPScope*)fTI()->fPyClass)->fCppType(), fname);
   if (!isNS && cpyrt_PyArgs_GET_SIZE(args, nargsf) &&
-      (!fSelf || (fSelf == Py_None && !isStaticMethod))) {
+      (!fSelf() || (fSelf() == Py_None && !isStaticMethod))) {
     self = args[0];
     args += 1;
     nargsf -= 1;
-  } else if (fSelf && fSelf != Py_None && !isStaticMethod)
-    self = fSelf;
+  } else if (fSelf() && fSelf() != Py_None && !isStaticMethod)
+    self = fSelf();
 
   Py_ssize_t argc = cpyrt_PyArgs_GET_SIZE(args, nargsf);
   if (argc != 0) {
@@ -105,7 +106,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
       // special case for arrays
       if (TemplateProxy_CheckExact(itemi)) {
         TemplateProxy* tn = (TemplateProxy*)itemi;
-        PyObject* f = PyUnicode_FromFormat("%s%s", tn->fTI->fCppName.c_str(),
+        PyObject* f = PyUnicode_FromFormat("%s%s", tn->fTI()->fCppName.c_str(),
                                            targs2str(tn).c_str());
         PyTuple_SET_ITEM(tpArgs, i, f);
         bArgSet = true;
@@ -193,7 +194,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
   }
 
   // the following causes instantiation as necessary
-  interop::TCppScope_t scope = ((CPPClass*)fTI->fPyClass)->fCppType;
+  interop::TCppScope_t scope = ((CPPClass*)fTI()->fPyClass)->fCppType();
   if (self && CPPInstance_Check(self) && interop::GetName(scope) != fname) {
     std::string self_name =
         interop::GetScopedFinalName(((CPPInstance*)self)->ObjectIsA(true));
@@ -245,7 +246,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 
     // lookup on existing name in case this was an overload, not a caching,
     // failure
-    PyObject* dct = PyObject_GetAttr(fTI->fPyClass, PyStrings::gDict);
+    PyObject* dct = PyObject_GetAttr(fTI()->fPyClass, PyStrings::gDict);
     PyObject* pycachename = PyUnicode_InternFromString(fname.c_str());
     PyObject* pyol = PyObject_GetItem(dct, pycachename);
     if (!pyol)
@@ -284,12 +285,12 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
       pyol = (PyObject*)CPPOverload_New(fname, meth);
       if (bIsConstructor) {
         // TODO: this is an ugly hack :(
-        ((CPPOverload*)pyol)->fMethodInfo->fFlags |=
+        ((CPPOverload*)pyol)->fMethodInfo()->fFlags |=
             CallContext::kIsCreator | CallContext::kIsConstructor;
       }
 
       // add to class dictionary
-      PyType_SetAttro(fTI->fPyClass, pycachename, pyol);
+      PyType_SetAttro(fTI()->fPyClass, pycachename, pyol);
     }
 
     // Case 3/4: pre-existing method that was either not found b/c the full
@@ -317,7 +318,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 
     // Special Case if name was aliased (e.g. typedef in template instantiation)
     if (!exact && !bExactMatch) {
-      PyType_SetAttro(fTI->fPyClass, pyresname, pyol);
+      PyType_SetAttro(fTI()->fPyClass, pyresname, pyol);
     }
 
     // cleanup
@@ -326,8 +327,8 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
     Py_DECREF(pycachename);
 
     // retrieve fresh (for boundedness) and call
-    PyObject* pymeth = CPPOverload_Type.tp_descr_get(
-        pyol, bNeedsRebind ? fSelf : nullptr, (PyObject*)&CPPOverload_Type);
+    PyObject* pymeth = GetSlot<descrgetfunc>(CPPOverload_Type, Py_tp_descr_get)(
+        pyol, bNeedsRebind ? fSelf() : nullptr, (PyObject*)CPPOverload_Type);
     Py_DECREF(pyol);
     return pymeth;
   }
@@ -340,12 +341,14 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 //= cpyrt template proxy construction/destruction =========================
 static TemplateProxy* tpp_new(PyTypeObject*, PyObject*, PyObject*) {
   // Create a new empty template method proxy.
-  TemplateProxy* pytmpl = PyObject_GC_New(TemplateProxy, &TemplateProxy_Type);
-  pytmpl->fSelf = nullptr;
-  pytmpl->fTemplateArgs = nullptr;
-  pytmpl->fWeakrefList = nullptr;
-  new (&pytmpl->fTI) TP_TInfo_t{};
-  pytmpl->fTI = std::make_shared<TemplateInfo>();
+  TemplateProxy* pytmpl = PyObject_GC_New(TemplateProxy, TemplateProxy_Type);
+  if (!pytmpl)
+    return nullptr;
+  pytmpl->fSelf() = nullptr;
+  pytmpl->fTemplateArgs() = nullptr;
+  TemplateProxy::GetData(pytmpl)->fWeakrefList = nullptr;
+  new (&pytmpl->fTI()) TP_TInfo_t{};
+  pytmpl->fTI() = std::make_shared<TemplateInfo>();
 
   PyObject_GC_Track(pytmpl);
   return pytmpl;
@@ -360,7 +363,7 @@ static PyObject* tpp_richcompare(TemplateProxy* self, PyObject* other, int op) {
     if (!TemplateProxy_CheckExact(other))
       Py_RETURN_FALSE;
 
-    if (self->fTI == ((TemplateProxy*)other)->fTI)
+    if (self->fTI() == ((TemplateProxy*)other)->fTI())
       Py_RETURN_TRUE;
 
     Py_RETURN_FALSE;
@@ -373,8 +376,8 @@ static PyObject* tpp_richcompare(TemplateProxy* self, PyObject* other, int op) {
 //----------------------------------------------------------------------------
 static int tpp_clear(TemplateProxy* pytmpl) {
   // Garbage collector clear of held python member objects.
-  Py_CLEAR(pytmpl->fSelf);
-  Py_CLEAR(pytmpl->fTemplateArgs);
+  Py_CLEAR(pytmpl->fSelf());
+  Py_CLEAR(pytmpl->fTemplateArgs());
 
   return 0;
 }
@@ -382,38 +385,42 @@ static int tpp_clear(TemplateProxy* pytmpl) {
 //----------------------------------------------------------------------------
 static void tpp_dealloc(TemplateProxy* pytmpl) {
   // Destroy the given template method proxy.
-  if (pytmpl->fWeakrefList)
-    PyObject_ClearWeakRefs((PyObject*)pytmpl);
+  PyTypeObject* tp = Py_TYPE((PyObject*)pytmpl);
   PyObject_GC_UnTrack(pytmpl);
+  if (TemplateProxy::GetData(pytmpl)->fWeakrefList)
+    PyObject_ClearWeakRefs((PyObject*)pytmpl);
   tpp_clear(pytmpl);
-  pytmpl->fTI.~TP_TInfo_t();
+  pytmpl->fTI().~TP_TInfo_t();
   PyObject_GC_Del(pytmpl);
+  // a heap type releases the reference its instances hold on it
+  Py_DECREF(tp);
 }
 
 //----------------------------------------------------------------------------
 static int tpp_traverse(TemplateProxy* pytmpl, visitproc visit, void* arg) {
   // Garbage collector traverse of held python member objects.
-  Py_VISIT(pytmpl->fSelf);
-  Py_VISIT(pytmpl->fTemplateArgs);
+  Py_VISIT(Py_TYPE((PyObject*)pytmpl));
+  Py_VISIT(pytmpl->fSelf());
+  Py_VISIT(pytmpl->fTemplateArgs());
 
   return 0;
 }
 
 //----------------------------------------------------------------------------
 static PyObject* tpp_doc(TemplateProxy* pytmpl, void*) {
-  if (pytmpl->fTI->fDoc) {
-    Py_INCREF(pytmpl->fTI->fDoc);
-    return pytmpl->fTI->fDoc;
+  if (pytmpl->fTI()->fDoc) {
+    Py_INCREF(pytmpl->fTI()->fDoc);
+    return pytmpl->fTI()->fDoc;
   }
 
   // Forward to method proxies to doc all overloads
   PyObject* doc = nullptr;
-  if (pytmpl->fTI->fNonTemplated->HasMethods())
-    doc = PyObject_GetAttrString((PyObject*)pytmpl->fTI->fNonTemplated,
+  if (pytmpl->fTI()->fNonTemplated->HasMethods())
+    doc = PyObject_GetAttrString((PyObject*)pytmpl->fTI()->fNonTemplated,
                                  "__doc__");
-  if (pytmpl->fTI->fTemplated->HasMethods()) {
+  if (pytmpl->fTI()->fTemplated->HasMethods()) {
     PyObject* doc2 =
-        PyObject_GetAttrString((PyObject*)pytmpl->fTI->fTemplated, "__doc__");
+        PyObject_GetAttrString((PyObject*)pytmpl->fTI()->fTemplated, "__doc__");
     if (doc && doc2) {
       PyUnicode_AppendAndDel(&doc, PyUnicode_FromString("\n"));
       PyUnicode_AppendAndDel(&doc, doc2);
@@ -421,9 +428,9 @@ static PyObject* tpp_doc(TemplateProxy* pytmpl, void*) {
       doc = doc2;
     }
   }
-  if (pytmpl->fTI->fLowPriority->HasMethods()) {
-    PyObject* doc2 =
-        PyObject_GetAttrString((PyObject*)pytmpl->fTI->fLowPriority, "__doc__");
+  if (pytmpl->fTI()->fLowPriority->HasMethods()) {
+    PyObject* doc2 = PyObject_GetAttrString(
+        (PyObject*)pytmpl->fTI()->fLowPriority, "__doc__");
     if (doc && doc2) {
       PyUnicode_AppendAndDel(&doc, PyUnicode_FromString("\n"));
       PyUnicode_AppendAndDel(&doc, doc2);
@@ -435,13 +442,13 @@ static PyObject* tpp_doc(TemplateProxy* pytmpl, void*) {
   if (doc)
     return doc;
 
-  return PyUnicode_FromString(TemplateProxy_Type.tp_doc);
+  return PyUnicode_FromString("cppjit template proxy (internal)");
 }
 
 static int tpp_doc_set(TemplateProxy* pytmpl, PyObject* val, void*) {
-  Py_XDECREF(pytmpl->fTI->fDoc);
+  Py_XDECREF(pytmpl->fTI()->fDoc);
   Py_INCREF(val);
-  pytmpl->fTI->fDoc = val;
+  pytmpl->fTI()->fDoc = val;
   return 0;
 }
 
@@ -460,7 +467,7 @@ static inline void UpdateDispatchMap(TemplateProxy* pytmpl, bool use_targs,
   // Memoize a method in the dispatch map after successful call; replace old if
   // need be (may be with the same CPPOverload, just with more methods).
   bool bInserted = false;
-  auto& v = pytmpl->fTI->fDispatchMap[use_targs ? targs2str(pytmpl) : ""];
+  auto& v = pytmpl->fTI()->fDispatchMap[use_targs ? targs2str(pytmpl) : ""];
 
   Py_INCREF(pymeth);
   for (auto& p : v) {
@@ -481,11 +488,11 @@ SelectAndForward(TemplateProxy* pytmpl, CPPOverload* pymeth,
                  std::vector<Utility::PyError_t>& errors) {
   // Forward a call to known overloads, if any.
   if (pymeth->HasMethods()) {
-    PyObject* pycall = CPPOverload_Type.tp_descr_get(
-        (PyObject*)pymeth, pytmpl->fSelf, (PyObject*)&CPPOverload_Type);
+    PyObject* pycall = GetSlot<descrgetfunc>(CPPOverload_Type, Py_tp_descr_get)(
+        (PyObject*)pymeth, pytmpl->fSelf(), (PyObject*)CPPOverload_Type);
 
     if (!implicitOkay)
-      ((CPPOverload*)pycall)->fFlags |= CallContext::kNoImplicit;
+      ((CPPOverload*)pycall)->fFlags() |= CallContext::kNoImplicit;
 
     // now call the method with the arguments (loops internally)
     PyObject* result = cpyrt_tp_call(pycall, args, nargsf, kwds);
@@ -509,23 +516,23 @@ static inline PyObject* CallMethodImp(TemplateProxy* pytmpl, PyObject*& pymeth,
 
   PyObject* result;
   if (!impOK && CPPOverload_Check(pymeth))
-    ((CPPOverload*)pymeth)->fFlags |= CallContext::kNoImplicit;
+    ((CPPOverload*)pymeth)->fFlags() |= CallContext::kNoImplicit;
   bool isNS =
-      (((CPPScope*)pytmpl->fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
-  if (isNS && pytmpl->fSelf && pytmpl->fSelf != Py_None) {
+      (((CPPScope*)pytmpl->fTI()->fPyClass)->fFlags() & CPPScope::kIsNamespace);
+  if (isNS && pytmpl->fSelf() && pytmpl->fSelf() != Py_None) {
     // this is a global method added a posteriori to the class
-    PyCallArgs cargs{(CPPInstance*&)pytmpl->fSelf, args, nargsf, kwds};
+    PyCallArgs cargs{(CPPInstance*&)pytmpl->fSelf(), args, nargsf, kwds};
     AdjustSelf(cargs);
     result = cpyrt_tp_call(pymeth, cargs.fArgs, cargs.fNArgsf, cargs.fKwds);
   } else {
-    if (!pytmpl->fSelf && CPPOverload_Check(pymeth))
-      ((CPPOverload*)pymeth)->fFlags &= ~CallContext::kFromDescr;
+    if (!pytmpl->fSelf() && CPPOverload_Check(pymeth))
+      ((CPPOverload*)pymeth)->fFlags() &= ~CallContext::kFromDescr;
     result = cpyrt_tp_call(pymeth, args, nargsf, kwds);
   }
 
   if (result) {
-    Py_XDECREF(((CPPOverload*)pymeth)->fSelf);
-    ((CPPOverload*)pymeth)->fSelf = nullptr; // unbind
+    Py_XDECREF(((CPPOverload*)pymeth)->fSelf());
+    ((CPPOverload*)pymeth)->fSelf() = nullptr; // unbind
     UpdateDispatchMap(pytmpl, true, sighash, (CPPOverload*)pymeth);
   }
 
@@ -571,9 +578,9 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   uint64_t sighash = HashSignature(args, argc);
 
   CPPOverload* ol = nullptr;
-  if (!pytmpl->fTemplateArgs) {
+  if (!pytmpl->fTemplateArgs()) {
     // look for known signatures ...
-    auto& v = pytmpl->fTI->fDispatchMap[""];
+    auto& v = pytmpl->fTI()->fDispatchMap[""];
     for (const auto& p : v) {
       if (p.first == sighash) {
         ol = p.second;
@@ -582,11 +589,11 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     }
 
     if (ol != nullptr) {
-      if (!pytmpl->fSelf || pytmpl->fSelf == Py_None) {
+      if (!pytmpl->fSelf() || pytmpl->fSelf() == Py_None) {
         result = cpyrt_tp_call((PyObject*)ol, args, nargsf, kwds);
       } else {
-        pymeth = CPPOverload_Type.tp_descr_get((PyObject*)ol, pytmpl->fSelf,
-                                               (PyObject*)&CPPOverload_Type);
+        pymeth = GetSlot<descrgetfunc>(CPPOverload_Type, Py_tp_descr_get)(
+            (PyObject*)ol, pytmpl->fSelf(), (PyObject*)CPPOverload_Type);
         result = cpyrt_tp_call(pymeth, args, nargsf, kwds);
         Py_DECREF(pymeth);
         pymeth = nullptr;
@@ -602,18 +609,19 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     Utility::FetchError(errors);
 
   // case 1: explicit template previously selected through subscript
-  if (pytmpl->fTemplateArgs) {
+  if (pytmpl->fTemplateArgs()) {
     // instantiate explicitly
-    PyObject* pyfullname = PyUnicode_FromString(pytmpl->fTI->fCppName.c_str());
-    PyUnicode_Append(&pyfullname, pytmpl->fTemplateArgs);
+    PyObject* pyfullname =
+        PyUnicode_FromString(pytmpl->fTI()->fCppName.c_str());
+    PyUnicode_Append(&pyfullname, pytmpl->fTemplateArgs());
 
     // first, lookup by full name, if previously stored
-    bool isNS =
-        (((CPPScope*)pytmpl->fTI->fPyClass)->fFlags & CPPScope::kIsNamespace);
-    if (pytmpl->fSelf && pytmpl->fSelf != Py_None && !isNS)
-      pymeth = PyObject_GetAttr(pytmpl->fSelf, pyfullname);
+    bool isNS = (((CPPScope*)pytmpl->fTI()->fPyClass)->fFlags() &
+                 CPPScope::kIsNamespace);
+    if (pytmpl->fSelf() && pytmpl->fSelf() != Py_None && !isNS)
+      pymeth = PyObject_GetAttr(pytmpl->fSelf(), pyfullname);
     else // by-passes custom scope getattr that searches into Cling
-      pymeth = PyType_GetAttro(pytmpl->fTI->fPyClass, pyfullname);
+      pymeth = PyType_GetAttro(pytmpl->fTI()->fPyClass, pyfullname);
 
     // attempt call if found (this may fail if there are specializations)
     if (CPPOverload_Check(pymeth)) {
@@ -666,16 +674,16 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   }
 
   // case 2: select known non-template overload
-  result = SelectAndForward(pytmpl, pytmpl->fTI->fNonTemplated, args, nargsf,
+  result = SelectAndForward(pytmpl, pytmpl->fTI()->fNonTemplated, args, nargsf,
                             kwds, true /* implicitOkay */,
                             false /* use_targs */, sighash, errors);
   if (result)
     TPPCALL_RETURN;
 
   // case 3: select known template overload
-  result = SelectAndForward(pytmpl, pytmpl->fTI->fTemplated, args, nargsf, kwds,
-                            false /* implicitOkay */, true /* use_targs */,
-                            sighash, errors);
+  result = SelectAndForward(pytmpl, pytmpl->fTI()->fTemplated, args, nargsf,
+                            kwds, false /* implicitOkay */,
+                            true /* use_targs */, sighash, errors);
   if (result)
     TPPCALL_RETURN;
 
@@ -685,7 +693,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     // should any failed lookup be removed?
     int pcnt = 0;
     pymeth =
-        pytmpl->Instantiate(pytmpl->fTI->fCppName, args, nargsf, pref, &pcnt);
+        pytmpl->Instantiate(pytmpl->fTI()->fCppName, args, nargsf, pref, &pcnt);
     if (pymeth) {
       // attempt actual call; even if argument based, allow implicit
       // conversions, for example for non-template arguments
@@ -700,7 +708,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   }
 
   // case 5: low priority methods, such as ones that take void* arguments
-  result = SelectAndForward(pytmpl, pytmpl->fTI->fLowPriority, args, nargsf,
+  result = SelectAndForward(pytmpl, pytmpl->fTI()->fLowPriority, args, nargsf,
                             kwds, false /* implicitOkay */,
                             false /* use_targs */, sighash, errors);
   if (result)
@@ -716,7 +724,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   } else {
     PyErr_Format(PyExc_TypeError,
                  "cannot resolve method template call for \'%s\'",
-                 pytmpl->fTI->fCppName.c_str());
+                 pytmpl->fTI()->fCppName.c_str());
   }
 
   return nullptr;
@@ -726,25 +734,27 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
 static TemplateProxy* tpp_descr_get(TemplateProxy* pytmpl, PyObject* pyobj,
                                     PyObject*) {
   // create and use a new template proxy (language requirement)
-  TemplateProxy* newPyTmpl =
-      (TemplateProxy*)TemplateProxy_Type.tp_alloc(&TemplateProxy_Type, 0);
+  TemplateProxy* newPyTmpl = (TemplateProxy*)GetSlot<allocfunc>(
+      TemplateProxy_Type, Py_tp_alloc)(TemplateProxy_Type, 0);
+  if (!newPyTmpl)
+    return nullptr;
 
   // new method is to be bound to current object (may be nullptr)
   if (pyobj) {
     Py_INCREF(pyobj);
-    newPyTmpl->fSelf = pyobj;
+    newPyTmpl->fSelf() = pyobj;
   } else {
     Py_INCREF(Py_None);
-    newPyTmpl->fSelf = Py_None;
+    newPyTmpl->fSelf() = Py_None;
   }
 
-  Py_XINCREF(pytmpl->fTemplateArgs);
-  newPyTmpl->fTemplateArgs = pytmpl->fTemplateArgs;
+  Py_XINCREF(pytmpl->fTemplateArgs());
+  newPyTmpl->fTemplateArgs() = pytmpl->fTemplateArgs();
 
   // copy name, class, etc. pointers
-  new (&newPyTmpl->fTI) std::shared_ptr<TemplateInfo>{pytmpl->fTI};
+  new (&newPyTmpl->fTI()) std::shared_ptr<TemplateInfo>{pytmpl->fTI()};
 
-  newPyTmpl->fVectorCall = pytmpl->fVectorCall;
+  newPyTmpl->fVectorCall() = pytmpl->fVectorCall();
 
   return newPyTmpl;
 }
@@ -755,9 +765,9 @@ static PyObject* tpp_subscript(TemplateProxy* pytmpl, PyObject* args) {
   // method can not cache overloads as instantiations need not be unique for the
   // argument types due to template specializations.
   TemplateProxy* typeBoundMethod =
-      tpp_descr_get(pytmpl, pytmpl->fSelf, nullptr);
-  Py_XDECREF(typeBoundMethod->fTemplateArgs);
-  typeBoundMethod->fTemplateArgs = PyUnicode_FromString(
+      tpp_descr_get(pytmpl, pytmpl->fSelf(), nullptr);
+  Py_XDECREF(typeBoundMethod->fTemplateArgs());
+  typeBoundMethod->fTemplateArgs() = PyUnicode_FromString(
       Utility::ConstructTemplateArgs(nullptr, args).c_str());
   // Propagate the error that occurs if we can't construct the C++ name
   // from the provided template argument
@@ -779,12 +789,12 @@ static int tpp_setuseffi(CPPOverload*, PyObject*, void*) {
 
 //-----------------------------------------------------------------------------
 static PyObject* tpp_gettemplateargs(TemplateProxy* self, void*) {
-  if (!self->fTemplateArgs) {
+  if (!self->fTemplateArgs()) {
     Py_RETURN_NONE;
   }
 
-  Py_INCREF(self->fTemplateArgs);
-  return self->fTemplateArgs;
+  Py_INCREF(self->fTemplateArgs());
+  return self->fTemplateArgs();
 }
 
 //-----------------------------------------------------------------------------
@@ -792,10 +802,6 @@ static int tpp_settemplateargs(TemplateProxy*, PyObject*, void*) {
   PyErr_SetString(PyExc_AttributeError, "__template_args__ is read-only");
   return -1;
 }
-
-//----------------------------------------------------------------------------
-static PyMappingMethods tpp_as_mapping = {nullptr, (binaryfunc)tpp_subscript,
-                                          nullptr};
 
 static PyGetSetDef tpp_getset[] = {
     {"__doc__", (getter)tpp_doc, (setter)tpp_doc_set, nullptr, nullptr},
@@ -811,19 +817,19 @@ static PyGetSetDef tpp_getset[] = {
 void TemplateProxy::Set(const std::string& cppname, const std::string& pyname,
                         PyObject* pyclass) {
   // Initialize the proxy for the given 'pyclass.'
-  fSelf = nullptr;
-  fTemplateArgs = nullptr;
+  fSelf() = nullptr;
+  fTemplateArgs() = nullptr;
 
-  fTI->fCppName = cppname;
+  fTI()->fCppName = cppname;
   Py_XINCREF(pyclass);
-  fTI->fPyClass = pyclass;
+  fTI()->fPyClass = pyclass;
 
   std::vector<PyCallable*> dummy;
-  fTI->fNonTemplated = CPPOverload_New(pyname, dummy);
-  fTI->fTemplated = CPPOverload_New(pyname, dummy);
-  fTI->fLowPriority = CPPOverload_New(pyname, dummy);
+  fTI()->fNonTemplated = CPPOverload_New(pyname, dummy);
+  fTI()->fTemplated = CPPOverload_New(pyname, dummy);
+  fTI()->fLowPriority = CPPOverload_New(pyname, dummy);
 
-  fVectorCall = (vectorcallfunc)tpp_vectorcall;
+  fVectorCall() = (vectorcallfunc)tpp_vectorcall;
 }
 
 //= cpyrt method proxy access to internals ================================
@@ -843,15 +849,16 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
     want_const = PyTuple_GET_SIZE(args) == 1 ? -1 : want_const;
 
     // check existing overloads in order
-    PyObject* ol = pytmpl->fTI->fNonTemplated->FindOverload(sigarg, want_const);
+    PyObject* ol =
+        pytmpl->fTI()->fNonTemplated->FindOverload(sigarg, want_const);
     if (ol)
       return ol;
     PyErr_Clear();
-    ol = pytmpl->fTI->fTemplated->FindOverload(sigarg, want_const);
+    ol = pytmpl->fTI()->fTemplated->FindOverload(sigarg, want_const);
     if (ol)
       return ol;
     PyErr_Clear();
-    ol = pytmpl->fTI->fLowPriority->FindOverload(sigarg, want_const);
+    ol = pytmpl->fTI()->fLowPriority->FindOverload(sigarg, want_const);
     if (ol)
       return ol;
 
@@ -862,14 +869,14 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
       return nullptr;
     }
 
-    scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
-    cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI->fCppName,
+    scope = ((CPPClass*)pytmpl->fTI()->fPyClass)->fCppType();
+    cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI()->fCppName,
                                          proto.substr(1, proto.size() - 2));
   } else if (PyArg_ParseTuple(args, const_cast<char*>("ss:__overload__"),
                               &sigarg, &tmplarg)) {
-    scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
+    scope = ((CPPClass*)pytmpl->fTI()->fPyClass)->fCppType();
     std::string full_name =
-        std::string(pytmpl->fTI->fCppName) + "<" + tmplarg + ">";
+        std::string(pytmpl->fTI()->fCppName) + "<" + tmplarg + ">";
 
     cppmeth = interop::GetMethodTemplate(scope, full_name, sigarg);
   } else if (PyArg_ParseTuple(args, const_cast<char*>("O|i:__overload__"),
@@ -879,15 +886,15 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
 
     // check existing overloads in order
     PyObject* ol =
-        pytmpl->fTI->fNonTemplated->FindOverload(sigarg_tuple, want_const);
+        pytmpl->fTI()->fNonTemplated->FindOverload(sigarg_tuple, want_const);
     if (ol)
       return ol;
     PyErr_Clear();
-    ol = pytmpl->fTI->fTemplated->FindOverload(sigarg_tuple, want_const);
+    ol = pytmpl->fTI()->fTemplated->FindOverload(sigarg_tuple, want_const);
     if (ol)
       return ol;
     PyErr_Clear();
-    ol = pytmpl->fTI->fLowPriority->FindOverload(sigarg_tuple, want_const);
+    ol = pytmpl->fTI()->fLowPriority->FindOverload(sigarg_tuple, want_const);
     if (ol)
       return ol;
 
@@ -907,8 +914,8 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
     }
     proto.push_back('>');
 
-    scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
-    cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI->fCppName,
+    scope = ((CPPClass*)pytmpl->fTI()->fPyClass)->fCppType();
+    cppmeth = interop::GetMethodTemplate(scope, pytmpl->fTI()->fCppName,
                                          proto.substr(1, proto.size() - 2));
   } else {
     PyErr_Format(PyExc_TypeError, "Unexpected arguments to __overload__");
@@ -933,7 +940,7 @@ static PyObject* tpp_overload(TemplateProxy* pytmpl, PyObject* args) {
   } else
     meth = new CPPMethod(scope, cppmeth);
 
-  return (PyObject*)CPPOverload_New(pytmpl->fTI->fCppName + proto, meth);
+  return (PyObject*)CPPOverload_New(pytmpl->fTI()->fCppName + proto, meth);
 }
 
 static PyMethodDef tpp_methods[] = {{"__overload__", (PyCFunction)tpp_overload,
@@ -942,57 +949,45 @@ static PyMethodDef tpp_methods[] = {{"__overload__", (PyCFunction)tpp_overload,
                                     {nullptr, nullptr, 0, nullptr}};
 
 //= cpyrt template proxy type =============================================
-PyTypeObject TemplateProxy_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.TemplateProxy", // tp_name
-    sizeof(TemplateProxy),                           // tp_basicsize
-    0,                                               // tp_itemsize
-    (destructor)tpp_dealloc,                         // tp_dealloc
-    offsetof(TemplateProxy, fVectorCall),
-    0,                              // tp_getattr
-    0,                              // tp_setattr
-    0,                              // tp_as_async / tp_compare
-    0,                              // tp_repr
-    0,                              // tp_as_number
-    0,                              // tp_as_sequence
-    &tpp_as_mapping,                // tp_as_mapping
-    (hashfunc)tpp_hash,             // tp_hash
-    (ternaryfunc)PyVectorcall_Call, // tp_call
-    0,                              // tp_str
-    0,                              // tp_getattro
-    0,                              // tp_setattro
-    0,                              // tp_as_buffer
+PyTypeObject* TemplateProxy_Type = nullptr;
+
+static PyMemberDef tpp_members[] = {
+    {"__vectorcalloffset__", Py_T_PYSSIZET,
+     offsetof(TemplateProxy::Data, fVectorCall),
+     Py_READONLY | Py_RELATIVE_OFFSET, nullptr},
+    {"__weaklistoffset__", Py_T_PYSSIZET,
+     offsetof(TemplateProxy::Data, fWeakrefList),
+     Py_READONLY | Py_RELATIVE_OFFSET, nullptr},
+    {nullptr, 0, 0, 0, nullptr}};
+
+static PyType_Slot tpp_slots[] = {
+    {Py_tp_dealloc, (void*)tpp_dealloc},
+    {Py_mp_subscript, (void*)tpp_subscript},
+    {Py_tp_hash, (void*)tpp_hash},
+    {Py_tp_call, (void*)PyVectorcall_Call},
+    // no Py_tp_doc: for a heap type, it would take precedence over the
+    // __doc__ getter of the instances
+    {Py_tp_traverse, (void*)tpp_traverse},
+    {Py_tp_clear, (void*)tpp_clear},
+    {Py_tp_richcompare, (void*)tpp_richcompare},
+    {Py_tp_methods, (void*)tpp_methods},
+    {Py_tp_members, (void*)tpp_members},
+    {Py_tp_getset, (void*)tpp_getset},
+    {Py_tp_descr_get, (void*)tpp_descr_get},
+    {Py_tp_new, (void*)tpp_new},
+    {0, nullptr}};
+
+static PyType_Spec tpp_spec = {
+    "cppjit.TemplateProxy", -(int)sizeof(TemplateProxy::Data), 0,
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_HAVE_VECTORCALL |
-        Py_TPFLAGS_METHOD_DESCRIPTOR,      // tp_flags
-    "cppjit template proxy (internal)",    // tp_doc
-    (traverseproc)tpp_traverse,            // tp_traverse
-    (inquiry)tpp_clear,                    // tp_clear
-    (richcmpfunc)tpp_richcompare,          // tp_richcompare
-    offsetof(TemplateProxy, fWeakrefList), // tp_weaklistoffset
-    0,                                     // tp_iter
-    0,                                     // tp_iternext
-    tpp_methods,                           // tp_methods
-    0,                                     // tp_members
-    tpp_getset,                            // tp_getset
-    0,                                     // tp_base
-    0,                                     // tp_dict
-    (descrgetfunc)tpp_descr_get,           // tp_descr_get
-    0,                                     // tp_descr_set
-    0,                                     // tp_dictoffset
-    0,                                     // tp_init
-    0,                                     // tp_alloc
-    (newfunc)tpp_new,                      // tp_new
-    0,                                     // tp_free
-    0,                                     // tp_is_gc
-    0,                                     // tp_bases
-    0,                                     // tp_mro
-    0,                                     // tp_cache
-    0,                                     // tp_subclasses
-    0,                                     // tp_weaklist
-    0,                                     // tp_del
-    0,                                     // tp_version_tag
-    0,                                     // tp_finalize
-    0                                      // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+        Py_TPFLAGS_METHOD_DESCRIPTOR | Py_TPFLAGS_IMMUTABLETYPE,
+    tpp_slots};
+
+//----------------------------------------------------------------------------
+bool TemplateProxy_InitType(PyObject* module) {
+  TemplateProxy_Type =
+      Utility::CreateType(module, &tpp_spec, nullptr, nullptr, "TemplateProxy");
+  return TemplateProxy_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt

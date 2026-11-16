@@ -13,6 +13,12 @@ namespace cppjit::cpyrt {
 
 class Converter;
 
+//- low level view type
+//---------------------------------------------------------
+extern PyTypeObject* LowLevelView_Type;
+
+// A LowLevelView pointer is the Python object itself; its data is kept in the
+// type data block of LowLevelView_Type, see TypeDataOffset.
 class LowLevelView {
 public:
   enum EFlags {
@@ -23,22 +29,38 @@ public:
   }; // Python owns
 
 public:
-  PyObject_HEAD Py_buffer fBufInfo;
-  void** fBuf;
-  Converter* fConverter;
-  Converter* fElemCnv;
-
   typedef LowLevelView* (*Creator_t)(void*, cdims_t);
-  Creator_t fCreator; // for slicing, which requires copying
+
+  struct Data {
+    Py_buffer fBufInfo;
+    void** fBuf;
+    Converter* fConverter;
+    Converter* fElemCnv;
+    Creator_t fCreator; // for slicing, which requires copying
+  };
+
+  static Data* GetData(const LowLevelView* self) {
+    return (Data*)sDataOffset.Get(self, LowLevelView_Type);
+  }
+
+  Py_buffer& fBufInfo() const { return GetData(this)->fBufInfo; }
+  void**& fBuf() const { return GetData(this)->fBuf; }
+  Converter*& fConverter() const { return GetData(this)->fConverter; }
+  Converter*& fElemCnv() const { return GetData(this)->fElemCnv; }
+  Creator_t& fCreator() const { return GetData(this)->fCreator; }
 
 public:
-  void* get_buf() { return fBuf ? *fBuf : fBufInfo.buf; }
+  void* get_buf() { return fBuf() ? *fBuf() : fBufInfo().buf; }
   void set_buf(void** buf) {
-    fBuf = buf;
-    fBufInfo.buf = get_buf();
+    fBuf() = buf;
+    fBufInfo().buf = get_buf();
   }
 
   bool resize(size_t sz);
+
+private:
+  LowLevelView() = delete;
+  inline static TypeDataOffset sDataOffset;
 };
 
 #define CPPJIT_DECL_VIEW_CREATOR(type)                                         \
@@ -87,15 +109,16 @@ inline PyObject* CreatePointerView(void* ptr, cdims_t shape = 0) {
 }
 
 //- low level view type and type verification --------------------------------
-extern PyTypeObject LowLevelView_Type;
-
 template <typename T> inline bool LowLevelView_Check(T* object) {
-  return object && PyObject_TypeCheck(object, &LowLevelView_Type);
+  return object && PyObject_TypeCheck((PyObject*)object, LowLevelView_Type);
 }
 
 template <typename T> inline bool LowLevelView_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &LowLevelView_Type;
+  return object && Py_TYPE((PyObject*)object) == LowLevelView_Type;
 }
+
+//- type initialization (at module load) --------------------------------------
+bool LowLevelView_InitType(PyObject* module);
 
 } // namespace cppjit::cpyrt
 

@@ -48,16 +48,6 @@ extern PyObject* gNullPtrObject;
 extern PyObject* gDefaultObject;
 } // namespace cppjit::cpyrt
 
-// Define our own PyUnstable_Object_IsUniqueReferencedTemporary function if the
-// Python version is lower than 3.14, the version where that function got
-// introduced.
-#if PY_VERSION_HEX < 0x030e0000
-const Py_ssize_t MOVE_REFCOUNT_CUTOFF = 1;
-inline bool PyUnstable_Object_IsUniqueReferencedTemporary(PyObject* pyobject) {
-  return Py_REFCNT(pyobject) <= MOVE_REFCOUNT_CUTOFF;
-}
-#endif
-
 // indices of ctypes types into the array caches (note that c_complex and
 // c_fcomplex do not exist as types in ctypes)
 #define ct_c_bool 0
@@ -162,7 +152,8 @@ static bool IsPyCArgObject(PyObject* pyobject) {
     else {
       PyTypeObject* ct_t =
           (PyTypeObject*)PyObject_GetAttrString(ctmod, "c_int");
-      PyObject* cobj = ct_t->tp_new(ct_t, nullptr, nullptr);
+      PyObject* cobj =
+          cpyrt::GetSlot<newfunc>(ct_t, Py_tp_new)(ct_t, nullptr, nullptr);
       PyObject* byref = PyObject_GetAttrString(ctmod, "byref");
       PyObject* pyptr = PyObject_CallFunctionObjArgs(byref, cobj, NULL);
       Py_DECREF(byref);
@@ -275,7 +266,7 @@ GetCppInstance(PyObject* pyobject,
   if (CPPInstance_Check(pyobject))
     return (CPPInstance*)pyobject;
   if (CPPExcInstance_Check(pyobject))
-    return (CPPInstance*)((CPPExcInstance*)pyobject)->fCppInstance;
+    return (CPPInstance*)((CPPExcInstance*)pyobject)->fCppInstance();
 
   // this is not a C++ proxy; allow custom cast to C++
   PyObject* castobj = PyObject_CallMethodNoArgs(pyobject, PyStrings::gCastCpp);
@@ -291,7 +282,7 @@ GetCppInstance(PyObject* pyobject,
         Py_DECREF(pyclass);
         if (CPPInstance_Check(pytmp)) {
           if (accept_rvalue)
-            pytmp->fFlags |= CPPInstance::kIsRValue;
+            pytmp->fFlags() |= CPPInstance::kIsRValue;
           Py_DECREF(castobj);
           return pytmp;
         }
@@ -422,8 +413,9 @@ static inline bool CArraySetArg(PyObject* pyobject, cpyrt::Parameter& para,
   // protocol implementation is incomplete and PyObject_GetBuffer will fail.
   if (cpyrt::LowLevelView_Check(pyobject)) {
     auto llview = ((cpyrt::LowLevelView*)pyobject);
-    if (llview->fBufInfo.itemsize != size ||
-        !cpyrt::Utility::BufferFormatCompatible(tc, llview->fBufInfo.format)) {
+    if (llview->fBufInfo().itemsize != size ||
+        !cpyrt::Utility::BufferFormatCompatible(tc,
+                                                llview->fBufInfo().format)) {
       PyErr_Format(PyExc_TypeError,
                    "could not convert argument to buffer or nullptr");
       return false;
@@ -493,7 +485,7 @@ static inline cpyrt::CPPInstance* ConvertImplicit(interop::TCppScope_t klass,
   Py_INCREF(pyobject);
   PyTuple_SET_ITEM(args, 0, pyobject);
 
-  ((CPPScope*)pyscope)->fFlags |= CPPScope::kActiveImplicitCall;
+  ((CPPScope*)pyscope)->fFlags() |= CPPScope::kActiveImplicitCall;
   CPPInstance* pytmp = (CPPInstance*)PyObject_Call(pyscope, args, NULL);
   if (!pytmp && PyTuple_CheckExact(pyobject)) {
     // special case: allow implicit conversion from given set of arguments in
@@ -501,7 +493,7 @@ static inline cpyrt::CPPInstance* ConvertImplicit(interop::TCppScope_t klass,
     PyErr_Clear();
     pytmp = (CPPInstance*)PyObject_Call(pyscope, pyobject, NULL);
   }
-  ((CPPScope*)pyscope)->fFlags &= ~CPPScope::kActiveImplicitCall;
+  ((CPPScope*)pyscope)->fFlags() &= ~CPPScope::kActiveImplicitCall;
 
   Py_DECREF(args);
   Py_DECREF(pyscope);
@@ -652,7 +644,8 @@ static inline int ExtractChar(PyObject* pyobject, const char* tname, int low,
       PyErr_SetString(PyExc_RuntimeError, "no ctypes available");              \
       return nullptr;                                                          \
     }                                                                          \
-    PyObject* ref = ctypes_type->tp_new(ctypes_type, nullptr, nullptr);        \
+    PyObject* ref = GetSlot<newfunc>(ctypes_type, Py_tp_new)(                  \
+        ctypes_type, nullptr, nullptr);                                        \
     ((cpyrt_tagCDataObject*)ref)->b_ptr() = (char*)ptr;                        \
     ((cpyrt_tagCDataObject*)ref)->b_needsfree() = 0;                           \
     return ref;                                                                \
@@ -1811,9 +1804,9 @@ bool ToArrayFromBuffer(PyObject* owner, void* address, PyObject* ctxt,
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
       } else if (LowLevelView_Check(pyobject) &&                               \
-                 ((LowLevelView*)pyobject)->fBufInfo.ndim == 2 &&              \
+                 ((LowLevelView*)pyobject)->fBufInfo().ndim == 2 &&            \
                  Utility::BufferFormatCompatible(                              \
-                     code, ((LowLevelView*)pyobject)->fBufInfo.format)) {      \
+                     code, ((LowLevelView*)pyobject)->fBufInfo().format)) {    \
         para.fValue.fVoidp = ((LowLevelView*)pyobject)->get_buf();             \
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
@@ -1843,7 +1836,7 @@ bool ToArrayFromBuffer(PyObject* owner, void* address, PyObject* ctxt,
         }                                                                      \
       } else if (LowLevelView_Check(pyobject) &&                               \
                  Utility::BufferFormatCompatible(                              \
-                     code, ((LowLevelView*)pyobject)->fBufInfo.format)) {      \
+                     code, ((LowLevelView*)pyobject)->fBufInfo().format)) {    \
         para.fValue.fVoidp = ((LowLevelView*)pyobject)->get_buf();             \
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
@@ -2227,10 +2220,10 @@ bool cpyrt::STLStringMoveConverter::SetArg(PyObject* pyobject, Parameter& para,
   int moveit_reason = 3; // move on temporary fBuffer
   if (CPPInstance_Check(pyobject)) {
     CPPInstance* pyobj = (CPPInstance*)pyobject;
-    if (pyobj->fFlags & CPPInstance::kIsRValue) {
-      pyobj->fFlags &= ~CPPInstance::kIsRValue;
+    if (pyobj->fFlags() & CPPInstance::kIsRValue) {
+      pyobj->fFlags() &= ~CPPInstance::kIsRValue;
       moveit_reason = 2;
-    } else if (PyUnstable_Object_IsUniqueReferencedTemporary(pyobject)) {
+    } else if (Utility::IsTemporary(pyobject)) {
       moveit_reason = 1;
     } else
       moveit_reason = 0;
@@ -2239,7 +2232,7 @@ bool cpyrt::STLStringMoveConverter::SetArg(PyObject* pyobject, Parameter& para,
   if (moveit_reason) {
     bool result = this->STLStringConverter::SetArg(pyobject, para, ctxt);
     if (!result && moveit_reason == 2) // restore the movability flag?
-      ((CPPInstance*)pyobject)->fFlags |= CPPInstance::kIsRValue;
+      ((CPPInstance*)pyobject)->fFlags() |= CPPInstance::kIsRValue;
     return result;
   }
 
@@ -2412,7 +2405,7 @@ bool cpyrt::InstanceRefConverter::SetArg(PyObject* pyobject, Parameter& para,
   if (pyobj) {
 
     // reject moves
-    if (pyobj->fFlags & CPPInstance::kIsRValue)
+    if (pyobj->fFlags() & CPPInstance::kIsRValue)
       return false;
 
     // smart pointers can end up here in case of a move, so preferentially match
@@ -2472,24 +2465,24 @@ bool cpyrt::InstanceMoveConverter::SetArg(PyObject* pyobject, Parameter& para,
   // convert <pyobject> to C++ instance&&, set arg for call
   CPPInstance* pyobj =
       GetCppInstance(pyobject, fClass, true /* accept_rvalue */);
-  if (!pyobj || (pyobj->fFlags & CPPInstance::kIsLValue)) {
+  if (!pyobj || (pyobj->fFlags() & CPPInstance::kIsLValue)) {
     // implicit conversion is fine as the temporary by definition is moveable
     return (bool)ConvertImplicit(fClass, pyobject, para, ctxt);
   }
 
   // moving is same as by-ref, but have to check that move is allowed
   int moveit_reason = 0;
-  if (pyobj->fFlags & CPPInstance::kIsRValue) {
-    pyobj->fFlags &= ~CPPInstance::kIsRValue;
+  if (pyobj->fFlags() & CPPInstance::kIsRValue) {
+    pyobj->fFlags() &= ~CPPInstance::kIsRValue;
     moveit_reason = 2;
-  } else if (PyUnstable_Object_IsUniqueReferencedTemporary(pyobject)) {
+  } else if (Utility::IsTemporary(pyobject)) {
     moveit_reason = 1;
   }
 
   if (moveit_reason) {
     bool result = this->InstanceRefConverter::SetArg(pyobject, para, ctxt);
     if (!result && moveit_reason == 2) // restore the movability flag?
-      ((CPPInstance*)pyobject)->fFlags |= CPPInstance::kIsRValue;
+      ((CPPInstance*)pyobject)->fFlags() |= CPPInstance::kIsRValue;
     return result;
   }
 
@@ -2521,7 +2514,7 @@ bool cpyrt::InstancePtrPtrConverter<ISREFERENCE>::SetArg(
       pyobj->CppOwns();
 
     // set pointer (may be null) and declare success
-    if (pyobj->fFlags & CPPInstance::kIsReference) // already a ptr to object?
+    if (pyobj->fFlags() & CPPInstance::kIsReference) // already a ptr to object?
       para.fValue.fVoidp = pyobj->GetObjectRaw();
     else
       para.fValue.fVoidp = &pyobj->GetObjectRaw();
@@ -2802,11 +2795,11 @@ static void* PyFunction_AsCPointer(PyObject* pyobject,
 
   if (CPPOverload_Check(pyobject)) {
     CPPOverload* ol = (CPPOverload*)pyobject;
-    if (!ol->fMethodInfo || ol->fMethodInfo->fMethods.empty())
+    if (!ol->fMethodInfo() || ol->fMethodInfo()->fMethods.empty())
       return nullptr;
 
     // find the overload with matching signature
-    for (auto& m : ol->fMethodInfo->fMethods) {
+    for (auto& m : ol->fMethodInfo()->fMethods) {
       PyObject* sig = m->GetSignature(false);
       bool found = true_signature == PyUnicode_AsUTF8(sig);
       Py_DECREF(sig);
@@ -2825,10 +2818,11 @@ static void* PyFunction_AsCPointer(PyObject* pyobject,
   if (TemplateProxy_Check(pyobject)) {
     // get the actual underlying template matching the signature
     TemplateProxy* pytmpl = (TemplateProxy*)pyobject;
-    std::string fullname = pytmpl->fTI->fCppName;
-    if (pytmpl->fTemplateArgs)
-      fullname += PyUnicode_AsUTF8(pytmpl->fTemplateArgs);
-    interop::TCppScope_t scope = ((CPPClass*)pytmpl->fTI->fPyClass)->fCppType;
+    std::string fullname = pytmpl->fTI()->fCppName;
+    if (pytmpl->fTemplateArgs())
+      fullname += PyUnicode_AsUTF8(pytmpl->fTemplateArgs());
+    interop::TCppScope_t scope =
+        ((CPPClass*)pytmpl->fTI()->fPyClass)->fCppType();
     interop::TCppMethod_t cppmeth =
         interop::GetMethodTemplate(scope, fullname, true_signature);
     if (cppmeth) {

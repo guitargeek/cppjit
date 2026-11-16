@@ -36,6 +36,7 @@ namespace cppjit::cpyrt {
   X(gModule, "__module__")                                                     \
   X(gMRO, "__mro__")                                                           \
   X(gName, "__name__")                                                         \
+  X(gNew, "__new__")                                                           \
   X(gNe, "__ne__")                                                             \
   X(gRepr, "__repr__")                                                         \
   X(gCppRepr, "__cpp_repr")                                                    \

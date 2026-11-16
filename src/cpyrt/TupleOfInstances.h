@@ -13,16 +13,19 @@ namespace cppjit::cpyrt {
  */
 
 //- custom tuple type that can pass through C-style arrays -------------------
-extern PyTypeObject TupleOfInstances_Type;
-extern PyTypeObject InstanceArrayIter_Type;
+extern PyTypeObject* TupleOfInstances_Type;
+extern PyTypeObject* InstanceArrayIter_Type;
 
 template <typename T> inline bool TupleOfInstances_Check(T* object) {
-  return object && PyObject_TypeCheck(object, &TupleOfInstances_Type);
+  return object && PyObject_TypeCheck((PyObject*)object, TupleOfInstances_Type);
 }
 
 template <typename T> inline bool TupleOfInstances_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &TupleOfInstances_Type;
+  return object && Py_TYPE((PyObject*)object) == TupleOfInstances_Type;
 }
+
+//- type initialization (at module load) --------------------------------------
+bool TupleOfInstances_InitTypes(PyObject* module);
 
 PyObject* TupleOfInstances_New(interop::TCppObject_t address,
                                interop::TCppScope_t klass, cdims_t dims);

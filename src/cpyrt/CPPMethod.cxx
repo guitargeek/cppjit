@@ -157,9 +157,9 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
       Py_DECREF(source);
       Py_DECREF(pyclass);
       if (pyexc_copy) {
-        pyexc_obj = CPPExcInstance_Type.tp_new((PyTypeObject*)pyexc_type,
-                                               nullptr, nullptr);
-        ((CPPExcInstance*)pyexc_obj)->fCppInstance = (PyObject*)pyexc_copy;
+        pyexc_obj = GetSlot<newfunc>(CPPExcInstance_Type, Py_tp_new)(
+            (PyTypeObject*)pyexc_type, nullptr, nullptr);
+        ((CPPExcInstance*)pyexc_obj)->fCppInstance() = (PyObject*)pyexc_copy;
       } else
         PyErr_Clear();
     } else
@@ -268,7 +268,7 @@ void cpyrt::CPPMethod::SetPyError_(PyObject* msg) {
 #endif
 
   const bool isCppExc =
-      evalue && PyType_IsSubtype((PyTypeObject*)etype, &CPPExcInstance_Type);
+      evalue && PyType_IsSubtype((PyTypeObject*)etype, CPPExcInstance_Type);
   std::string details;
 
   // If the error is not a CPPExcInstance and has a traceback, the error from
@@ -317,7 +317,7 @@ void cpyrt::CPPMethod::SetPyError_(PyObject* msg) {
     }
   } else {
     // augment the top message with context information
-    PyObject*& topMessage = ((CPPExcInstance*)evalue)->fTopMessage;
+    PyObject*& topMessage = ((CPPExcInstance*)evalue)->fTopMessage();
     Py_XDECREF(topMessage);
     if (msg) {
       topMessage =

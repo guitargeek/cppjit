@@ -81,27 +81,28 @@ struct ExtendedData {
 
 } // unnamed namespace
 
-#define EXT_OBJECT(pyobj) ((ExtendedData*)((pyobj)->fObject))->fObject
-#define DATA_CACHE(pyobj) ((ExtendedData*)((pyobj)->fObject))->fDatamemberCache
-#define SMART_CLS(pyobj) ((ExtendedData*)((pyobj)->fObject))->fSmartClass
-#define SMART_TYPE(pyobj) SMART_CLS(pyobj)->fCppType
-#define DISPATCHPTR(pyobj) ((ExtendedData*)((pyobj)->fObject))->fDispatchPtr
-#define ARRAY_SIZE(pyobj) ((ExtendedData*)((pyobj)->fObject))->fArraySize
+#define EXT_OBJECT(pyobj) ((ExtendedData*)((pyobj)->fObject()))->fObject
+#define DATA_CACHE(pyobj)                                                      \
+  ((ExtendedData*)((pyobj)->fObject()))->fDatamemberCache
+#define SMART_CLS(pyobj) ((ExtendedData*)((pyobj)->fObject()))->fSmartClass
+#define SMART_TYPE(pyobj) SMART_CLS(pyobj)->fCppType()
+#define DISPATCHPTR(pyobj) ((ExtendedData*)((pyobj)->fObject()))->fDispatchPtr
+#define ARRAY_SIZE(pyobj) ((ExtendedData*)((pyobj)->fObject()))->fArraySize
 
 inline void cpyrt::CPPInstance::CreateExtension() {
-  if (fFlags & kIsExtended)
+  if (fFlags() & kIsExtended)
     return;
-  void* obj = fObject;
-  fObject = (void*)new ExtendedData{};
+  void* obj = fObject();
+  fObject() = (void*)new ExtendedData{};
   EXT_OBJECT(this) = obj;
-  fFlags |= kIsExtended;
+  fFlags() |= kIsExtended;
 }
 
 void* cpyrt::CPPInstance::GetExtendedObject() {
   if (IsSmart()) {
     // We get the raw pointer from the smart pointer each time, in case it has
     // changed or has been freed.
-    return interop::CallR(SMART_CLS(this)->fDereferencer, EXT_OBJECT(this), 0,
+    return interop::CallR(SMART_CLS(this)->fDereferencer(), EXT_OBJECT(this), 0,
                           nullptr);
   }
   return EXT_OBJECT(this);
@@ -114,10 +115,10 @@ cpyrt::CPPInstance* cpyrt::CPPInstance::Copy(void* cppinst,
   PyObject* self = (PyObject*)this;
   if (!target)
     target = Py_TYPE(self);
-  PyObject* newinst = target->tp_new(target, nullptr, nullptr);
+  PyObject* newinst = NewInstance(target);
 
   // set the C++ instance as given
-  ((CPPInstance*)newinst)->fObject = cppinst;
+  ((CPPInstance*)newinst)->fObject() = cppinst;
 
   // look for user-provided __cpp_copy__ (not reusing __copy__ b/c of
   // differences in semantics: need to pass in the new instance) ...
@@ -161,15 +162,15 @@ cpyrt::CPPInstance* cpyrt::CPPInstance::Copy(void* cppinst,
 
 //----------------------------------------------------------------------------
 void cpyrt::CPPInstance::PythonOwns() {
-  fFlags |= kIsOwner;
-  if ((fFlags & kIsExtended) && DISPATCHPTR(this))
+  fFlags() |= kIsOwner;
+  if ((fFlags() & kIsExtended) && DISPATCHPTR(this))
     DISPATCHPTR(this)->PythonOwns();
 }
 
 //----------------------------------------------------------------------------
 void cpyrt::CPPInstance::CppOwns() {
-  fFlags &= ~kIsOwner;
-  if ((fFlags & kIsExtended) && DISPATCHPTR(this))
+  fFlags() &= ~kIsOwner;
+  if ((fFlags() & kIsExtended) && DISPATCHPTR(this))
     DISPATCHPTR(this)->CppOwns();
 }
 
@@ -178,7 +179,7 @@ void cpyrt::CPPInstance::SetSmart(PyObject* smart_type) {
   CreateExtension();
   Py_INCREF(smart_type);
   SMART_CLS(this) = (CPPSmartClass*)smart_type;
-  fFlags |= kIsSmartPtr;
+  fFlags() |= kIsSmartPtr;
 }
 
 //----------------------------------------------------------------------------
@@ -195,7 +196,7 @@ interop::TCppScope_t cpyrt::CPPInstance::GetSmartUnderlyingType() const {
   // object.
   if (!IsSmart())
     return interop::TCppScope_t{};
-  return SMART_CLS(this)->fUnderlyingType;
+  return SMART_CLS(this)->fUnderlyingType();
 }
 
 //----------------------------------------------------------------------------
@@ -220,22 +221,22 @@ void cpyrt::op_dealloc_nofree(CPPInstance* pyobj) {
   interop::TCppScope_t klass = pyobj->ObjectIsA(false /* check_smart */);
   void*& cppobj = pyobj->GetObjectRaw();
 
-  if (pyobj->fFlags & CPPInstance::kIsRegulated)
+  if (pyobj->fFlags() & CPPInstance::kIsRegulated)
     MemoryRegulator::UnregisterPyObject(pyobj,
                                         (PyObject*)Py_TYPE((PyObject*)pyobj));
 
-  if (cppobj && (pyobj->fFlags & CPPInstance::kIsOwner)) {
-    if (pyobj->fFlags & CPPInstance::kIsValue) {
+  if (cppobj && (pyobj->fFlags() & CPPInstance::kIsOwner)) {
+    if (pyobj->fFlags() & CPPInstance::kIsValue) {
       interop::CallDestructor(klass, cppobj);
       interop::Deallocate(klass, cppobj);
-    } else if (pyobj->fFlags & CPPInstance::kIsMalloc)
+    } else if (pyobj->fFlags() & CPPInstance::kIsMalloc)
       std::free(cppobj);
-    else if (pyobj->fFlags & CPPInstance::kIsNoConstruct) {
-      if (pyobj->fFlags & CPPInstance::kIsArrayAlloc)
+    else if (pyobj->fFlags() & CPPInstance::kIsNoConstruct) {
+      if (pyobj->fFlags() & CPPInstance::kIsArrayAlloc)
         ::operator delete[](cppobj);
       else
         ::operator delete(cppobj);
-    } else if (pyobj->fFlags & CPPInstance::kIsArrayAlloc)
+    } else if (pyobj->fFlags() & CPPInstance::kIsArrayAlloc)
       interop::Destruct(klass, cppobj, 1);
     // Default case: just kIsOwner set in all of memory-ownership flags
     else
@@ -244,15 +245,15 @@ void cpyrt::op_dealloc_nofree(CPPInstance* pyobj) {
   cppobj = nullptr;
 
   if (pyobj->IsExtended())
-    delete (ExtendedData*)pyobj->fObject;
-  pyobj->fFlags = CPPInstance::kNoWrapConv;
+    delete (ExtendedData*)pyobj->fObject();
+  pyobj->fFlags() = CPPInstance::kNoWrapConv;
 }
 
 namespace cppjit::cpyrt {
 
 //----------------------------------------------------------------------------
-static int op_traverse(CPPInstance* /*pyobj*/, visitproc /*visit*/,
-                       void* /*arg*/) {
+static int op_traverse(CPPInstance* pyobj, visitproc visit, void* arg) {
+  Py_VISIT(Py_TYPE((PyObject*)pyobj));
   return 0;
 }
 
@@ -336,12 +337,12 @@ static PyObject* op_get_smartptr(CPPInstance* self) {
 //= pointer-as-array support for legacy C code ===============================
 void cpyrt::CPPInstance::CastToArray(Py_ssize_t sz) {
   CreateExtension();
-  fFlags |= kIsArray;
+  fFlags() |= kIsArray;
   ARRAY_SIZE(this) = sz;
 }
 
 Py_ssize_t cpyrt::CPPInstance::ArrayLength() {
-  if (!(fFlags & kIsArray))
+  if (!(fFlags() & kIsArray))
     return -1;
   return (Py_ssize_t)ARRAY_SIZE(this);
 }
@@ -370,7 +371,7 @@ static PyObject* op_item(CPPInstance* self, Py_ssize_t idx) {
   // that does not define indexing, then highly likely such C-style indexing is
   // the goal. Just like C, this is potentially unsafe, so caveat emptor.
 
-  if (!(self->fFlags & (CPPInstance::kIsReference | CPPInstance::kIsArray))) {
+  if (!(self->fFlags() & (CPPInstance::kIsReference | CPPInstance::kIsArray))) {
     PyErr_Format(PyExc_TypeError, "%s object does not support indexing",
                  GetTypeName(Py_TYPE((PyObject*)self)).c_str());
     return nullptr;
@@ -385,7 +386,7 @@ static PyObject* op_item(CPPInstance* self, Py_ssize_t idx) {
     return nullptr;
   }
 
-  if (self->fFlags & CPPInstance::kIsArray) {
+  if (self->fFlags() & CPPInstance::kIsArray) {
     Py_ssize_t maxidx = ARRAY_SIZE(self);
     if (0 <= maxidx && maxidx <= idx) {
       PyErr_SetString(PyExc_IndexError, "index out of range");
@@ -395,34 +396,21 @@ static PyObject* op_item(CPPInstance* self, Py_ssize_t idx) {
 
   unsigned flags = 0;
   size_t sz = sizeof(void*);
-  if (self->fFlags & CPPInstance::kIsPtrPtr) {
+  if (self->fFlags() & CPPInstance::kIsPtrPtr) {
     flags = CPPInstance::kIsReference;
   } else {
-    sz = interop::SizeOf(((CPPClass*)Py_TYPE(self))->fCppType);
+    sz = interop::SizeOf(((CPPClass*)Py_TYPE(self))->fCppType());
   }
 
   uintptr_t address =
       (uintptr_t)(flags ? self->GetObjectRaw() : self->GetObject());
   void* indexed_obj = (void*)(address + (uintptr_t)(idx * sz));
 
-  return BindCppObjectNoCast(indexed_obj, ((CPPClass*)Py_TYPE(self))->fCppType,
-                             flags);
+  return BindCppObjectNoCast(indexed_obj,
+                             ((CPPClass*)Py_TYPE(self))->fCppType(), flags);
 }
 
 //- sequence methods --------------------------------------------------------
-static PySequenceMethods op_as_sequence = {
-    0,                     // sq_length
-    0,                     // sq_concat
-    0,                     // sq_repeat
-    (ssizeargfunc)op_item, // sq_item
-    0,                     // sq_slice
-    0,                     // sq_ass_item
-    0,                     // sq_ass_slice
-    0,                     // sq_contains
-    0,                     // sq_inplace_concat
-    0,                     // sq_inplace_repeat
-};
-
 PyCFunction& CPPInstance::ReduceMethod() {
   static PyCFunction reducer = nullptr;
   return reducer;
@@ -454,9 +442,12 @@ static PyMethodDef op_methods[] = {
 //= cpyrt object proxy construction/destruction ===========================
 static CPPInstance* op_new(PyTypeObject* subtype, PyObject*, PyObject*) {
   // Create a new object proxy (holder only).
-  CPPInstance* pyobj = (CPPInstance*)subtype->tp_alloc(subtype, 0);
-  pyobj->fObject = nullptr;
-  pyobj->fFlags = CPPInstance::kNoWrapConv;
+  CPPInstance* pyobj =
+      (CPPInstance*)GetSlot<allocfunc>(subtype, Py_tp_alloc)(subtype, 0);
+  if (!pyobj)
+    return nullptr;
+  pyobj->fObject() = nullptr;
+  pyobj->fFlags() = CPPInstance::kNoWrapConv;
 
   return pyobj;
 }
@@ -464,16 +455,19 @@ static CPPInstance* op_new(PyTypeObject* subtype, PyObject*, PyObject*) {
 //----------------------------------------------------------------------------
 static void op_dealloc(CPPInstance* pyobj) {
   // Remove (Python-side) memory held by the object proxy.
+  PyTypeObject* tp = Py_TYPE((PyObject*)pyobj);
   PyObject_GC_UnTrack((PyObject*)pyobj);
   op_dealloc_nofree(pyobj);
   PyObject_GC_Del((PyObject*)pyobj);
+  // a heap type releases the reference its instances hold on it
+  Py_DECREF(tp);
 }
 
 //----------------------------------------------------------------------------
 static int op_clear(CPPInstance* pyobj) {
   // Garbage collector clear of held python member objects; this is a good time
   // to safely remove this object from the memory regulator.
-  if (pyobj->fFlags & CPPInstance::kIsRegulated)
+  if (pyobj->fFlags() & CPPInstance::kIsRegulated)
     MemoryRegulator::UnregisterPyObject(pyobj,
                                         (PyObject*)Py_TYPE((PyObject*)pyobj));
 
@@ -502,14 +496,14 @@ static inline PyObject* eqneq_binop(CPPClass* klass, PyObject* self,
     }
   }
 
-  if (!klass->fOperators)
-    klass->fOperators = new PyOperators{};
+  if (!klass->fOperators())
+    klass->fOperators() = new PyOperators{};
 
   bool flipit = false;
   PyObject* binop =
-      op == Py_EQ ? klass->fOperators->fEq : klass->fOperators->fNe;
+      op == Py_EQ ? klass->fOperators()->fEq : klass->fOperators()->fNe;
   if (!binop) {
-    binop = op == Py_EQ ? klass->fOperators->fNe : klass->fOperators->fEq;
+    binop = op == Py_EQ ? klass->fOperators()->fNe : klass->fOperators()->fEq;
     if (binop)
       flipit = true;
   }
@@ -525,9 +519,9 @@ static inline PyObject* eqneq_binop(CPPClass* klass, PyObject* self,
     // sets the operator to Py_None if not found, indicating that search was
     // done
     if (op == Py_EQ)
-      klass->fOperators->fEq = binop;
+      klass->fOperators()->fEq = binop;
     else
-      klass->fOperators->fNe = binop;
+      klass->fOperators()->fNe = binop;
   }
 
   if (!binop || binop == Py_None)
@@ -537,9 +531,9 @@ static inline PyObject* eqneq_binop(CPPClass* klass, PyObject* self,
   Py_INCREF(obj);
   PyTuple_SET_ITEM(args, 0, obj);
   // since this overload is "ours", don't have to worry about rebinding
-  ((CPPOverload*)binop)->fSelf = (CPPInstance*)self;
-  PyObject* result = CPPOverload_Type.tp_call(binop, args, nullptr);
-  ((CPPOverload*)binop)->fSelf = nullptr;
+  ((CPPOverload*)binop)->fSelf() = (CPPInstance*)self;
+  PyObject* result = PyObject_Call(binop, args, nullptr);
+  ((CPPOverload*)binop)->fSelf() = nullptr;
   Py_DECREF(args);
 
   if (!result) {
@@ -561,10 +555,10 @@ static inline PyObject* eqneq_binop(CPPClass* klass, PyObject* self,
 
 static inline void* cast_actual(void* obj) {
   void* address = ((CPPInstance*)obj)->GetObject();
-  if (((CPPInstance*)obj)->fFlags & CPPInstance::kIsActual)
+  if (((CPPInstance*)obj)->fFlags() & CPPInstance::kIsActual)
     return address;
 
-  interop::TCppScope_t klass = ((CPPClass*)Py_TYPE((PyObject*)obj))->fCppType;
+  interop::TCppScope_t klass = ((CPPClass*)Py_TYPE((PyObject*)obj))->fCppType();
   interop::TCppScope_t clActual = interop::GetActualClass(klass, address);
   if (clActual && clActual != klass) {
     intptr_t offset = interop::GetBaseOffset(
@@ -599,7 +593,7 @@ static PyObject* op_richcompare(CPPInstance* self, PyObject* other, int op) {
   // associative comparison operators
   if (op == Py_EQ || op == Py_NE) {
     // special case for None to compare True to a null-pointer
-    if ((PyObject*)other == Py_None && !self->fObject) {
+    if ((PyObject*)other == Py_None && !self->fObject()) {
       const char* msg =
           "\nComparison of C++ nullptr objects with `None` is no longer "
           "supported."
@@ -650,22 +644,22 @@ static PyObject* op_richcompare(CPPInstance* self, PyObject* other, int op) {
   // ordered comparison operators
   else if (op == Py_LT || op == Py_LE || op == Py_GT || op == Py_GE) {
     CPPClass* klass = (CPPClass*)Py_TYPE(self);
-    if (!klass->fOperators)
-      klass->fOperators = new Utility::PyOperators{};
+    if (!klass->fOperators())
+      klass->fOperators() = new Utility::PyOperators{};
     PyObject* meth = nullptr;
 
     switch (op) {
     case Py_LT:
-      CPYRT_ORDERED_OPERATOR_STUB(<, klass->fOperators->fLt, __lt__)
+      CPYRT_ORDERED_OPERATOR_STUB(<, klass->fOperators()->fLt, __lt__)
       break;
     case Py_LE:
-      CPYRT_ORDERED_OPERATOR_STUB(<=, klass->fOperators->fLe, __le__)
+      CPYRT_ORDERED_OPERATOR_STUB(<=, klass->fOperators()->fLe, __le__)
       break;
     case Py_GT:
-      CPYRT_ORDERED_OPERATOR_STUB(>, klass->fOperators->fGt, __gt__)
+      CPYRT_ORDERED_OPERATOR_STUB(>, klass->fOperators()->fGt, __gt__)
       break;
     case Py_GE:
-      CPYRT_ORDERED_OPERATOR_STUB(>=, klass->fOperators->fGe, __ge__)
+      CPYRT_ORDERED_OPERATOR_STUB(>=, klass->fOperators()->fGe, __ge__)
       break;
     }
 
@@ -687,15 +681,15 @@ static PyObject* op_repr(CPPInstance* self) {
   // of the C++ object that is held, as well as its type.
   PyObject* pyclass = (PyObject*)Py_TYPE(self);
   if (CPPScope_Check(pyclass) &&
-      (((CPPScope*)pyclass)->fFlags & CPPScope::kIsPython))
-    return PyBaseObject_Type.tp_repr((PyObject*)self);
+      (((CPPScope*)pyclass)->fFlags() & CPPScope::kIsPython))
+    return GetSlot<reprfunc>(&PyBaseObject_Type, Py_tp_repr)((PyObject*)self);
   PyObject* modname = PyObject_GetAttr(pyclass, PyStrings::gModule);
 
   interop::TCppScope_t klass = self->ObjectIsA();
   std::string clName = klass ? interop::GetFinalName(klass) : "<unknown>";
-  if (self->fFlags & CPPInstance::kIsPtrPtr)
+  if (self->fFlags() & CPPInstance::kIsPtrPtr)
     clName.append("**");
-  else if (self->fFlags & CPPInstance::kIsReference)
+  else if (self->fFlags() & CPPInstance::kIsReference)
     clName.append("*");
 
   PyObject* repr = nullptr;
@@ -726,10 +720,14 @@ static inline Py_hash_t cpyrt_PyLong_AsHash_t(PyObject* obj) {
 
 static Py_hash_t op_hash(CPPInstance* self) {
   // Try to locate an std::hash for this type and use that if it exists
-  CPPClass* klass = (CPPClass*)Py_TYPE(self);
-  if (klass->fOperators && klass->fOperators->fHash) {
+  CPPClass* klass = (CPPClass*)Py_TYPE((PyObject*)self);
+  if (klass->fOperators() && klass->fOperators()->fHash == Py_None) {
+    // no std::hash available, see below
+    return GetSlot<hashfunc>(&PyBaseObject_Type, Py_tp_hash)((PyObject*)self);
+  }
+  if (klass->fOperators() && klass->fOperators()->fHash) {
     Py_hash_t h = 0;
-    PyObject* hashval = PyObject_CallFunctionObjArgs(klass->fOperators->fHash,
+    PyObject* hashval = PyObject_CallFunctionObjArgs(klass->fOperators()->fHash,
                                                      (PyObject*)self, nullptr);
     if (hashval) {
       h = cpyrt_PyLong_AsHash_t(hashval);
@@ -747,9 +745,9 @@ static Py_hash_t op_hash(CPPInstance* self) {
     Py_DECREF(dct);
     if (isValid) {
       PyObject* hashobj = PyObject_CallObject(hashcls, nullptr);
-      if (!klass->fOperators)
-        klass->fOperators = new Utility::PyOperators{};
-      klass->fOperators->fHash = hashobj;
+      if (!klass->fOperators())
+        klass->fOperators() = new Utility::PyOperators{};
+      klass->fOperators()->fHash = hashobj;
       Py_DECREF(hashcls);
 
       Py_hash_t h = 0;
@@ -764,9 +762,12 @@ static Py_hash_t op_hash(CPPInstance* self) {
     Py_DECREF(hashcls);
   }
 
-  // if not valid, simply reset the hash function so as to not kill performance
-  ((PyTypeObject*)Py_TYPE(self))->tp_hash = PyBaseObject_Type.tp_hash;
-  return PyBaseObject_Type.tp_hash((PyObject*)self);
+  // if not valid, remember so as to not kill performance by looking again
+  if (!klass->fOperators())
+    klass->fOperators() = new Utility::PyOperators{};
+  Py_INCREF(Py_None);
+  klass->fOperators()->fHash = Py_None;
+  return GetSlot<hashfunc>(&PyBaseObject_Type, Py_tp_hash)((PyObject*)self);
 }
 
 //----------------------------------------------------------------------------
@@ -800,11 +801,11 @@ static PyObject* op_str_internal(PyObject* pyobj, PyObject* lshift,
 }
 
 static inline bool ScopeFlagCheck(CPPInstance* self, CPPScope::EFlags flag) {
-  return ((CPPScope*)Py_TYPE((PyObject*)self))->fFlags & flag;
+  return ((CPPScope*)Py_TYPE((PyObject*)self))->fFlags() & flag;
 }
 
 static inline void ScopeFlagSet(CPPInstance* self, CPPScope::EFlags flag) {
-  ((CPPScope*)Py_TYPE((PyObject*)self))->fFlags |= flag;
+  ((CPPScope*)Py_TYPE((PyObject*)self))->fFlags() |= flag;
 }
 
 static PyObject* op_str(CPPInstance* self) {
@@ -888,7 +889,7 @@ static PyObject* op_str(CPPInstance* self) {
       // we'll have to force the issue by working with a by-ptr object
       interop::TCppObject_t cppobj = self->GetObjectRaw();
       PyObject* byref = (PyObject*)self;
-      if (!(self->fFlags & CPPInstance::kIsReference)) {
+      if (!(self->fFlags() & CPPInstance::kIsReference)) {
         byref = BindCppObjectNoCast(
             (interop::TCppObject_t)&cppobj, self->ObjectIsA(),
             CPPInstance::kIsReference | CPPInstance::kNoMemReg);
@@ -931,7 +932,7 @@ static PyObject* op_str(CPPInstance* self) {
 
 //-----------------------------------------------------------------------------
 static PyObject* op_getownership(CPPInstance* pyobj, void*) {
-  return PyBool_FromLong((long)(pyobj->fFlags & CPPInstance::kIsOwner));
+  return PyBool_FromLong((long)(pyobj->fFlags() & CPPInstance::kIsOwner));
 }
 
 //-----------------------------------------------------------------------------
@@ -952,15 +953,15 @@ static int op_setownership(CPPInstance* pyobj, PyObject* value, void*) {
 // Added for testing purposes
 //-----------------------------------------------------------------------------
 static PyObject* op_get_array_alloc(CPPInstance* pyobj, void*) {
-  return PyBool_FromLong((long)(pyobj->fFlags & CPPInstance::kIsArrayAlloc));
+  return PyBool_FromLong((long)(pyobj->fFlags() & CPPInstance::kIsArrayAlloc));
 }
 //-----------------------------------------------------------------------------
 static PyObject* op_get_no_construct(CPPInstance* pyobj, void*) {
-  return PyBool_FromLong((long)(pyobj->fFlags & CPPInstance::kIsNoConstruct));
+  return PyBool_FromLong((long)(pyobj->fFlags() & CPPInstance::kIsNoConstruct));
 }
 //-----------------------------------------------------------------------------
 static PyObject* op_get_malloc(CPPInstance* pyobj, void*) {
-  return PyBool_FromLong((long)(pyobj->fFlags & CPPInstance::kIsMalloc));
+  return PyBool_FromLong((long)(pyobj->fFlags() & CPPInstance::kIsMalloc));
 }
 //-----------------------------------------------------------------------------
 static PyGetSetDef op_getset[] = {
@@ -1007,8 +1008,8 @@ static PyGetSetDef op_getset[] = {
   static PyObject* op_##name##_stub(PyObject* left, PyObject* right) {         \
     /* placeholder to lazily install and forward to 'ometh' if available */    \
     CPPClass* klass = (CPPClass*)Py_TYPE(left);                                \
-    if (!klass->fOperators)                                                    \
-      klass->fOperators = new Utility::PyOperators{};                          \
+    if (!klass->fOperators())                                                  \
+      klass->fOperators() = new Utility::PyOperators{};                        \
     PyObject*& meth = ometh;                                                   \
     PyObject *cppobj = left, *other = right;                                   \
     CPYRT_STUB_BODY(name, op)                                                  \
@@ -1023,15 +1024,15 @@ static PyGetSetDef op_getset[] = {
     PyObject *cppobj, *other;                                                  \
     if (CPPInstance_Check(left)) {                                             \
       klass = (CPPClass*)Py_TYPE(left);                                        \
-      if (!klass->fOperators)                                                  \
-        klass->fOperators = new Utility::PyOperators{};                        \
+      if (!klass->fOperators())                                                \
+        klass->fOperators() = new Utility::PyOperators{};                      \
       pmeth = &lmeth;                                                          \
       cppobj = left;                                                           \
       other = right;                                                           \
     } else if (CPPInstance_Check(right)) {                                     \
       klass = (CPPClass*)Py_TYPE(right);                                       \
-      if (!klass->fOperators)                                                  \
-        klass->fOperators = new Utility::PyOperators{};                        \
+      if (!klass->fOperators())                                                \
+        klass->fOperators() = new Utility::PyOperators{};                      \
       pmeth = &rmeth;                                                          \
       cppobj = right;                                                          \
       other = left;                                                            \
@@ -1056,106 +1057,53 @@ static PyGetSetDef op_getset[] = {
   }
 
 // clang-format off
-CPYRT_ASSOCIATIVE_OPERATOR_STUB(add, +, klass->fOperators->fLAdd, klass->fOperators->fRAdd)
-CPYRT_OPERATOR_STUB(            sub, -, klass->fOperators->fSub)
-CPYRT_ASSOCIATIVE_OPERATOR_STUB(mul, *, klass->fOperators->fLMul, klass->fOperators->fRMul)
-CPYRT_OPERATOR_STUB(            div, /, klass->fOperators->fDiv)
+CPYRT_ASSOCIATIVE_OPERATOR_STUB(add, +, klass->fOperators()->fLAdd, klass->fOperators()->fRAdd)
+CPYRT_OPERATOR_STUB(            sub, -, klass->fOperators()->fSub)
+CPYRT_ASSOCIATIVE_OPERATOR_STUB(mul, *, klass->fOperators()->fLMul, klass->fOperators()->fRMul)
+CPYRT_OPERATOR_STUB(            div, /, klass->fOperators()->fDiv)
 CPYRT_UNARY_OPERATOR(neg,    -, __neg__)
 CPYRT_UNARY_OPERATOR(pos,    +, __pos__)
 CPYRT_UNARY_OPERATOR(invert, ~, __invert__)
 // clang-format on
 
-//-----------------------------------------------------------------------------
-static PyNumberMethods op_as_number = {
-    (binaryfunc)op_add_stub,   // nb_add
-    (binaryfunc)op_sub_stub,   // nb_subtract
-    (binaryfunc)op_mul_stub,   // nb_multiply
-    0,                         // nb_remainder
-    0,                         // nb_divmod
-    0,                         // nb_power
-    (unaryfunc)op_neg_stub,    // nb_negative
-    (unaryfunc)op_pos_stub,    // nb_positive
-    0,                         // nb_absolute
-    (inquiry)op_nonzero,       // nb_bool (nb_nonzero in p2)
-    (unaryfunc)op_invert_stub, // nb_invert
-    0,                         // nb_lshift
-    0,                         // nb_rshift
-    0,                         // nb_and
-    0,                         // nb_xor
-    0,                         // nb_or
-    0,                         // nb_int
-    0,                         // nb_long (nb_reserved in p3)
-    0,                         // nb_float
-    0,                         // nb_inplace_add
-    0,                         // nb_inplace_subtract
-    0,                         // nb_inplace_multiply
-    0,                         // nb_inplace_remainder
-    0,                         // nb_inplace_power
-    0,                         // nb_inplace_lshift
-    0,                         // nb_inplace_rshift
-    0,                         // nb_inplace_and
-    0,                         // nb_inplace_xor
-    0,                         // nb_inplace_or
-    0,                         // nb_floor_divide
-    (binaryfunc)op_div_stub,   // nb_true_divide
-    0,                         // nb_inplace_floor_divide
-    0,                         // nb_inplace_true_divide
-    0,                         // nb_index
-    0,                         // nb_matrix_multiply
-    0                          // nb_inplace_matrix_multiply
-};
-
 //= cpyrt object proxy type ===============================================
-PyTypeObject CPPInstance_Type = {
-    PyVarObject_HEAD_INIT(&CPPScope_Type,
-                          0) "cppjit.CPPInstance", // tp_name
-    sizeof(CPPInstance),                           // tp_basicsize
-    0,                                             // tp_itemsize
-    (destructor)op_dealloc,                        // tp_dealloc
-    0,                 // tp_vectorcall_offset / tp_print
-    0,                 // tp_getattr
-    0,                 // tp_setattr
-    0,                 // tp_as_async / tp_compare
-    (reprfunc)op_repr, // tp_repr
-    &op_as_number,     // tp_as_number
-    &op_as_sequence,   // tp_as_sequence
-    0,                 // tp_as_mapping
-    (hashfunc)op_hash, // tp_hash
-    0,                 // tp_call
-    (reprfunc)op_str,  // tp_str
-    0,                 // tp_getattro
-    0,                 // tp_setattro
-    0,                 // tp_as_buffer
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, // tp_flags
-    "cppjit object proxy (internal)",                              // tp_doc
-    (traverseproc)op_traverse,   // tp_traverse
-    (inquiry)op_clear,           // tp_clear
-    (richcmpfunc)op_richcompare, // tp_richcompare
-    0,                           // tp_weaklistoffset
-    0,                           // tp_iter
-    0,                           // tp_iternext
-    op_methods,                  // tp_methods
-    0,                           // tp_members
-    op_getset,                   // tp_getset
-    0,                           // tp_base
-    0,                           // tp_dict
-    0,                           // tp_descr_get
-    0,                           // tp_descr_set
-    0,                           // tp_dictoffset
-    0,                           // tp_init
-    0,                           // tp_alloc
-    (newfunc)op_new,             // tp_new
-    0,                           // tp_free
-    0,                           // tp_is_gc
-    0,                           // tp_bases
-    0,                           // tp_mro
-    0,                           // tp_cache
-    0,                           // tp_subclasses
-    0,                           // tp_weaklist
-    0,                           // tp_del
-    0,                           // tp_version_tag
-    0,                           // tp_finalize
-    0                            // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+PyTypeObject* CPPInstance_Type = nullptr;
+
+static PyType_Slot op_slots[] = {
+    {Py_tp_dealloc, (void*)op_dealloc},
+    {Py_tp_repr, (void*)op_repr},
+    {Py_nb_add, (void*)op_add_stub},
+    {Py_nb_subtract, (void*)op_sub_stub},
+    {Py_nb_multiply, (void*)op_mul_stub},
+    {Py_nb_negative, (void*)op_neg_stub},
+    {Py_nb_positive, (void*)op_pos_stub},
+    {Py_nb_bool, (void*)op_nonzero},
+    {Py_nb_invert, (void*)op_invert_stub},
+    {Py_nb_true_divide, (void*)op_div_stub},
+    {Py_sq_item, (void*)op_item},
+    {Py_tp_hash, (void*)op_hash},
+    {Py_tp_str, (void*)op_str},
+    {Py_tp_doc, (void*)"cppjit object proxy (internal)"},
+    {Py_tp_traverse, (void*)op_traverse},
+    {Py_tp_clear, (void*)op_clear},
+    {Py_tp_richcompare, (void*)op_richcompare},
+    {Py_tp_methods, (void*)op_methods},
+    {Py_tp_getset, (void*)op_getset},
+    {Py_tp_new, (void*)op_new},
+    {0, nullptr}};
+
+static PyType_Spec op_spec = {"cppjit.CPPInstance",
+                              -(int)sizeof(CPPInstance::Data), 0,
+                              Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE |
+                                  Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_IMMUTABLETYPE,
+                              op_slots};
+
+//----------------------------------------------------------------------------
+bool CPPInstance_InitType(PyObject* module) {
+  // The base of all C++ instance proxies, with CPPScope as its metaclass.
+  CPPInstance_Type = Utility::CreateType(module, &op_spec, nullptr,
+                                         CPPScope_Type, "CPPInstance");
+  return CPPInstance_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt

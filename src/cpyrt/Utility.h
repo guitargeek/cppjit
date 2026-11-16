@@ -20,6 +20,10 @@ PY_ULONG_LONG PyLongOrInt_AsULong64(PyObject* pyobject);
 
 namespace Utility {
 
+// Whether the object is a temporary that is safe to move from: it is uniquely
+// referenced, and that reference is not held by a variable.
+bool IsTemporary(PyObject* pyobject);
+
 // convenience functions for adding methods to classes
 bool AddToClass(PyObject* pyclass, const char* label, PyCFunction cfunc,
                 int flags = METH_VARARGS);
@@ -70,6 +74,10 @@ PyObject* FuncPtr2StdFunction(const std::string& retType,
 
 // initialize proxy type objects
 bool InitProxy(PyObject* module, PyTypeObject* pytype, const char* name);
+PyTypeObject* CreateType(PyObject* module, PyType_Spec* spec,
+                         PyTypeObject* base = nullptr,
+                         PyTypeObject* meta = nullptr,
+                         const char* name = nullptr);
 
 std::unordered_map<std::string, char> const& TypecodeMap();
 

@@ -36,10 +36,10 @@ enum ETypeDetails {
 static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
                         PyObject* /* kls */) {
   // cache lookup for low level views
-  if (pyobj && dm->fFlags & kIsCachable) {
+  if (pyobj && dm->fFlags() & kIsCachable) {
     cpyrt::CI_DatamemberCache_t& cache = pyobj->GetDatamemberCache();
     for (auto it = cache.begin(); it != cache.end(); ++it) {
-      if (it->first == dm->fOffset) {
+      if (it->first == dm->fOffset()) {
         if (it->second) {
           Py_INCREF(it->second);
           return it->second;
@@ -50,15 +50,15 @@ static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
     }
   }
 
-  if (dm->fFlags & (kIsEnumPrep | kIsEnumType)) {
-    if (dm->fFlags & kIsEnumPrep) {
+  if (dm->fFlags() & (kIsEnumPrep | kIsEnumType)) {
+    if (dm->fFlags() & kIsEnumPrep) {
       // still need to do lookup; only ever try this once, then fallback on
       // converter
-      dm->fFlags &= ~kIsEnumPrep;
+      dm->fFlags() &= ~kIsEnumPrep;
 
       // fDescription contains the full name of the actual enum value object
       const interop::TCppScope_t enum_type =
-          interop::GetParentScope(dm->fScope);
+          interop::GetParentScope(dm->fScope());
       const interop::TCppScope_t enum_scope =
           interop::GetParentScope(enum_type);
 
@@ -68,34 +68,34 @@ static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
             pyscope, interop::GetFinalName(enum_type).c_str());
         if (pyEnumType) {
           PyObject* pyval = PyObject_GetAttrString(
-              pyEnumType, interop::GetFinalName(dm->fScope).c_str());
+              pyEnumType, interop::GetFinalName(dm->fScope()).c_str());
           Py_DECREF(pyEnumType);
           if (pyval) {
-            Py_DECREF(dm->fDescription);
-            dm->fDescription = pyval;
-            dm->fFlags |= kIsEnumType;
+            Py_DECREF(dm->fDescription());
+            dm->fDescription() = pyval;
+            dm->fFlags() |= kIsEnumType;
           }
         }
         Py_DECREF(pyscope);
       }
-      if (!(dm->fFlags & kIsEnumType))
+      if (!(dm->fFlags() & kIsEnumType))
         PyErr_Clear();
     }
 
-    if (dm->fFlags & kIsEnumType) {
-      Py_INCREF(dm->fDescription);
-      return dm->fDescription;
+    if (dm->fFlags() & kIsEnumType) {
+      Py_INCREF(dm->fDescription());
+      return dm->fDescription();
     }
 
-    if (interop::IsEnumConstant(dm->fScope)) {
+    if (interop::IsEnumConstant(dm->fScope())) {
       // anonymous enum; cache the value in fDescription like the named case
       // above: once kIsEnumPrep is cleared this block is not reached again
-      PyObject* pyval = pyval_from_enum(interop::ResolveEnum(dm->fScope),
-                                        nullptr, nullptr, dm->fScope);
+      PyObject* pyval = pyval_from_enum(interop::ResolveEnum(dm->fScope()),
+                                        nullptr, nullptr, dm->fScope());
       if (pyval) {
-        Py_DECREF(dm->fDescription);
-        dm->fDescription = pyval;
-        dm->fFlags |= kIsEnumType;
+        Py_DECREF(dm->fDescription());
+        dm->fDescription() = pyval;
+        dm->fFlags() |= kIsEnumType;
         Py_INCREF(pyval);
         return pyval;
       }
@@ -106,9 +106,9 @@ static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
   if (!address || (intptr_t)address == -1 /* Cling error */)
     return nullptr;
 
-  if (dm->fConverter != 0) {
-    PyObject* result = dm->fConverter->FromMemory(
-        (dm->fFlags & kIsArrayType) ? &address : address);
+  if (dm->fConverter() != 0) {
+    PyObject* result = dm->fConverter()->FromMemory(
+        (dm->fFlags() & kIsArrayType) ? &address : address);
     if (!result)
       return result;
 
@@ -118,8 +118,8 @@ static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
     if (isLLView && CPPInstance_Check(pyobj)) {
       Py_INCREF(result);
       pyobj->GetDatamemberCache().push_back(
-          std::make_pair(dm->fOffset, result));
-      dm->fFlags |= kIsCachable;
+          std::make_pair(dm->fOffset(), result));
+      dm->fFlags() |= kIsCachable;
     }
 
     // ensure that the encapsulating class does not go away for the duration
@@ -127,7 +127,7 @@ static PyObject* dm_get(CPPDataMember* dm, CPPInstance* pyobj,
     // for builtin types, b/c those are copied over into python types and thus
     // end up being "stand-alone")
     // TODO: should be done for LLViews as well
-    else if (pyobj && !(dm->fFlags & kIsStaticData) &&
+    else if (pyobj && !(dm->fFlags() & kIsStaticData) &&
              CPPInstance_Check(result)) {
       if (PyObject_SetAttr(result, PyStrings::gLifeLine, (PyObject*)pyobj) ==
           -1)
@@ -150,7 +150,7 @@ static int dm_set(CPPDataMember* dm, CPPInstance* pyobj, PyObject* value) {
   if (!value) {
     // we're being deleted; fine for namespaces (redo lookup next time), but
     // makes no sense for classes/structs
-    if (!interop::IsNamespace(dm->fEnclosingScope)) {
+    if (!interop::IsNamespace(dm->fEnclosingScope())) {
       PyErr_SetString(PyExc_TypeError, "data member deletion is not supported");
       return errret;
     }
@@ -159,20 +159,20 @@ static int dm_set(CPPDataMember* dm, CPPInstance* pyobj, PyObject* value) {
     // made, to support Cling's shadowing of declarations (TODO: the use case
     // here is redeclared variables, for which fDescription is indeed th ename;
     // it might fail for enums).
-    return PyObject_DelAttr((PyObject*)Py_TYPE(pyobj), dm->fDescription);
+    return PyObject_DelAttr((PyObject*)Py_TYPE(pyobj), dm->fDescription());
   }
 
   // filter const objects to prevent changing their values
-  if (dm->fFlags & kIsConstData) {
+  if (dm->fFlags() & kIsConstData) {
     PyErr_SetString(PyExc_TypeError, "assignment to const data not allowed");
     return errret;
   }
 
   // remove cached low level view, if any (will be restored upon reaeding)
-  if (dm->fFlags & kIsCachable) {
+  if (dm->fFlags() & kIsCachable) {
     cpyrt::CI_DatamemberCache_t& cache = pyobj->GetDatamemberCache();
     for (auto it = cache.begin(); it != cache.end(); ++it) {
-      if (it->first == dm->fOffset) {
+      if (it->first == dm->fOffset()) {
         Py_XDECREF(it->second);
         cache.erase(it);
         break;
@@ -186,11 +186,12 @@ static int dm_set(CPPDataMember* dm, CPPInstance* pyobj, PyObject* value) {
 
   // for fixed size arrays
   void* ptr = (void*)address;
-  if (dm->fFlags & kIsArrayType)
+  if (dm->fFlags() & kIsArrayType)
     ptr = &address;
 
   // actual conversion; return on success
-  if (dm->fConverter && dm->fConverter->ToMemory(value, ptr, (PyObject*)pyobj))
+  if (dm->fConverter() &&
+      dm->fConverter()->ToMemory(value, ptr, (PyObject*)pyobj))
     return 0;
 
   // set a python error, if not already done
@@ -205,16 +206,19 @@ static int dm_set(CPPDataMember* dm, CPPInstance* pyobj, PyObject* value) {
 //= cpyrt data member construction/destruction ===========================
 static CPPDataMember* dm_new(PyTypeObject* pytype, PyObject*, PyObject*) {
   // Create and initialize a new property descriptor.
-  CPPDataMember* dm = (CPPDataMember*)pytype->tp_alloc(pytype, 0);
+  CPPDataMember* dm =
+      (CPPDataMember*)GetSlot<allocfunc>(pytype, Py_tp_alloc)(pytype, 0);
+  if (!dm)
+    return nullptr;
 
-  dm->fOffset = 0;
-  dm->fFlags = 0;
-  dm->fConverter = nullptr;
-  dm->fEnclosingScope = nullptr;
-  dm->fDescription = nullptr;
-  dm->fDoc = nullptr;
+  dm->fOffset() = 0;
+  dm->fFlags() = 0;
+  dm->fConverter() = nullptr;
+  dm->fEnclosingScope() = nullptr;
+  dm->fDescription() = nullptr;
+  dm->fDoc() = nullptr;
 
-  new (&dm->fFullType) std::string{};
+  new (&dm->fFullType()) std::string{};
 
   return dm;
 }
@@ -223,21 +227,38 @@ static CPPDataMember* dm_new(PyTypeObject* pytype, PyObject*, PyObject*) {
 static void dm_dealloc(CPPDataMember* dm) {
   // Deallocate memory held by this descriptor.
   using namespace std;
-  if (dm->fConverter && dm->fConverter->HasState())
-    delete dm->fConverter;
-  Py_XDECREF(dm->fDescription); // never exposed so no GC necessary
-  Py_XDECREF(dm->fDoc);
+  if (dm->fConverter() && dm->fConverter()->HasState())
+    delete dm->fConverter();
+  Py_XDECREF(dm->fDescription()); // never exposed so no GC necessary
+  Py_XDECREF(dm->fDoc());
 
-  dm->fFullType.~string();
+  dm->fFullType().~string();
 
-  Py_TYPE(dm)->tp_free((PyObject*)dm);
+  // a heap type releases the reference its instances hold on it
+  PyTypeObject* tp = Py_TYPE((PyObject*)dm);
+  GetSlot<freefunc>(tp, Py_tp_free)((PyObject*)dm);
+  Py_DECREF(tp);
 }
 
-static PyMemberDef dm_members[] = {
-    {"__doc__", T_OBJECT, offsetof(CPPDataMember, fDoc), 0,
-     "writable documentation"},
-    {NULL, 0, 0, 0, nullptr} /* Sentinel */
-};
+//----------------------------------------------------------------------------
+static PyObject* dm_getdoc(CPPDataMember* dm, void*) {
+  PyObject* doc = dm->fDoc() ? dm->fDoc() : Py_None;
+  Py_INCREF(doc);
+  return doc;
+}
+
+static int dm_setdoc(CPPDataMember* dm, PyObject* value, void*) {
+  PyObject* old = dm->fDoc();
+  Py_XINCREF(value);
+  dm->fDoc() = value;
+  Py_XDECREF(old);
+  return 0;
+}
+
+static PyGetSetDef dm_getset[] = {
+    {"__doc__", (getter)dm_getdoc, (setter)dm_setdoc, "writable documentation",
+     nullptr},
+    {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
 //= cpyrt datamember proxy access to internals ============================
 static PyObject* dm_reflex(CPPDataMember* dm, PyObject* args) {
@@ -251,10 +272,10 @@ static PyObject* dm_reflex(CPPDataMember* dm, PyObject* args) {
   if (request == interop::Reflex::TYPE) {
     if (format == interop::Reflex::OPTIMAL ||
         format == interop::Reflex::AS_STRING)
-      return PyUnicode_FromString(dm->fFullType.c_str());
+      return PyUnicode_FromString(dm->fFullType().c_str());
   } else if (request == interop::Reflex::OFFSET) {
     if (format == interop::Reflex::OPTIMAL)
-      return PyLong_FromLong(dm->fOffset);
+      return PyLong_FromLong(dm->fOffset());
   }
 
   PyErr_Format(PyExc_ValueError, "unsupported reflex request %d or format %d",
@@ -269,57 +290,29 @@ static PyMethodDef dm_methods[] = {{"__cpp_reflex__", (PyCFunction)dm_reflex,
                                    {nullptr, nullptr, 0, nullptr}};
 
 //= cpyrt data member type ================================================
-PyTypeObject CPPDataMember_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.CPPDataMember", // tp_name
-    sizeof(CPPDataMember),                           // tp_basicsize
-    0,                                               // tp_itemsize
-    (destructor)dm_dealloc,                          // tp_dealloc
-    0,                               // tp_vectorcall_offset / tp_print
-    0,                               // tp_getattr
-    0,                               // tp_setattr
-    0,                               // tp_as_async / tp_compare
-    0,                               // tp_repr
-    0,                               // tp_as_number
-    0,                               // tp_as_sequence
-    0,                               // tp_as_mapping
-    0,                               // tp_hash
-    0,                               // tp_call
-    0,                               // tp_str
-    0,                               // tp_getattro
-    0,                               // tp_setattro
-    0,                               // tp_as_buffer
-    Py_TPFLAGS_DEFAULT,              // tp_flags
-    "cppjit data member (internal)", // tp_doc
-    0,                               // tp_traverse
-    0,                               // tp_clear
-    0,                               // tp_richcompare
-    0,                               // tp_weaklistoffset
-    0,                               // tp_iter
-    0,                               // tp_iternext
-    dm_methods,                      // tp_methods
-    dm_members,                      // tp_members
-    0,                               // tp_getset
-    0,                               // tp_base
-    0,                               // tp_dict
-    (descrgetfunc)dm_get,            // tp_descr_get
-    (descrsetfunc)dm_set,            // tp_descr_set
-    0,                               // tp_dictoffset
-    0,                               // tp_init
-    0,                               // tp_alloc
-    (newfunc)dm_new,                 // tp_new
-    0,                               // tp_free
-    0,                               // tp_is_gc
-    0,                               // tp_bases
-    0,                               // tp_mro
-    0,                               // tp_cache
-    0,                               // tp_subclasses
-    0,                               // tp_weaklist
-    0,                               // tp_del
-    0,                               // tp_version_tag
-    0,                               // tp_finalize
-    0                                // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+PyTypeObject* CPPDataMember_Type = nullptr;
+
+static PyType_Slot dm_slots[] = {
+    {Py_tp_dealloc, (void*)dm_dealloc},
+    // no Py_tp_doc: for a heap type, it would take precedence over the
+    // __doc__ getter of the instances
+    {Py_tp_methods, (void*)dm_methods},
+    {Py_tp_getset, (void*)dm_getset},
+    {Py_tp_descr_get, (void*)dm_get},
+    {Py_tp_descr_set, (void*)dm_set},
+    {Py_tp_new, (void*)dm_new},
+    {0, nullptr}};
+
+static PyType_Spec dm_spec = {
+    "cppjit.CPPDataMember", -(int)sizeof(CPPDataMember::Data), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE, dm_slots};
+
+//----------------------------------------------------------------------------
+bool CPPDataMember_InitType(PyObject* module) {
+  CPPDataMember_Type =
+      Utility::CreateType(module, &dm_spec, nullptr, nullptr, "CPPDataMember");
+  return CPPDataMember_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt
 
@@ -327,77 +320,79 @@ PyTypeObject CPPDataMember_Type = {
 void cpyrt::CPPDataMember::Set(interop::TCppScope_t scope,
                                interop::TCppScope_t data) {
   if (interop::IsLambdaClass(interop::GetDatamemberType(data))) {
-    fScope = interop::WrapLambdaFromVariable(data);
+    fScope() = interop::WrapLambdaFromVariable(data);
   } else {
-    fScope = data;
+    fScope() = data;
   }
 
-  fEnclosingScope = scope;
-  fOffset = interop::GetDatamemberOffset(
-      fScope, fScope == data
-                  ? scope
-                  : interop::GetScope(
-                        "__cppjit_internal_wrap_g")); // XXX: Check back here //
-                                                      // TODO: make lazy
-  fFlags = interop::IsStaticDatamember(fScope) ? kIsStaticData : 0;
+  fEnclosingScope() = scope;
+  fOffset() = interop::GetDatamemberOffset(
+      fScope(),
+      fScope() == data
+          ? scope
+          : interop::GetScope(
+                "__cppjit_internal_wrap_g")); // XXX: Check back here //
+                                              // TODO: make lazy
+  fFlags() = interop::IsStaticDatamember(fScope()) ? kIsStaticData : 0;
 
-  const std::string name = interop::GetFinalName(fScope);
+  const std::string name = interop::GetFinalName(fScope());
   interop::TCppType_t type;
 
-  if (interop::IsEnumConstant(fScope)) {
-    type = interop::GetEnumConstantType(fScope);
-    fFullType = interop::GetTypeAsString(type);
-    if (fFullType.find("(anonymous)") == std::string::npos &&
-        fFullType.find("(unnamed)") == std::string::npos) {
+  if (interop::IsEnumConstant(fScope())) {
+    type = interop::GetEnumConstantType(fScope());
+    fFullType() = interop::GetTypeAsString(type);
+    if (fFullType().find("(anonymous)") == std::string::npos &&
+        fFullType().find("(unnamed)") == std::string::npos) {
       // repurpose fDescription for lazy lookup of the enum later
-      fDescription = PyUnicode_FromString((fFullType + "::" + name).c_str());
-      fFlags |= kIsEnumPrep;
+      fDescription() =
+          PyUnicode_FromString((fFullType() + "::" + name).c_str());
+      fFlags() |= kIsEnumPrep;
     }
     type = interop::ResolveType(type);
-    fFlags |= kIsConstData;
+    fFlags() |= kIsConstData;
   } else {
-    type = interop::GetDatamemberType(fScope);
-    fFullType = interop::GetTypeAsString(type);
+    type = interop::GetDatamemberType(fScope());
+    fFullType() = interop::GetTypeAsString(type);
 
     // Get the integer type if it's an enum
     if (interop::IsEnumType(type))
       type = interop::ResolveType(type);
 
-    if (interop::IsConstVar(fScope))
-      fFlags |= kIsConstData;
+    if (interop::IsConstVar(fScope()))
+      fFlags() |= kIsConstData;
   }
 
   auto ldims = interop::GetDimensions(type);
   std::vector<dim_t> dims(ldims.begin(), ldims.end());
 
   if (!dims.empty())
-    fFlags |= kIsArrayType;
+    fFlags() |= kIsArrayType;
 
   if (dims.empty())
-    fConverter = CreateConverter(type, 0);
+    fConverter() = CreateConverter(type, 0);
   else
-    fConverter = CreateConverter(type, {(dim_t)dims.size(), dims.data()});
+    fConverter() = CreateConverter(type, {(dim_t)dims.size(), dims.data()});
 
-  if (!(fFlags & kIsEnumPrep))
-    fDescription = PyUnicode_FromString(name.c_str());
+  if (!(fFlags() & kIsEnumPrep))
+    fDescription() = PyUnicode_FromString(name.c_str());
 }
 
 //-----------------------------------------------------------------------------
 void cpyrt::CPPDataMember::Set(interop::TCppScope_t scope,
                                const std::string& name, void* address) {
-  fEnclosingScope = scope;
-  fDescription = PyUnicode_FromString(name.c_str());
-  fOffset = (intptr_t)address;
-  fFlags = kIsStaticData | kIsConstData;
-  fConverter = CreateConverter("internal_enum_type_t");
-  fFullType = "unsigned int";
+  fEnclosingScope() = scope;
+  fDescription() = PyUnicode_FromString(name.c_str());
+  fOffset() = (intptr_t)address;
+  fFlags() = kIsStaticData | kIsConstData;
+  fConverter() = CreateConverter("internal_enum_type_t");
+  fFullType() = "unsigned int";
 }
 
 //-----------------------------------------------------------------------------
 void* cpyrt::CPPDataMember::GetAddress(CPPInstance* pyobj) {
   // class attributes, global properties
-  if (fFlags & kIsStaticData)
-    return (void*)fOffset;
+  if (fFlags() & kIsStaticData)
+    return (void*)fOffset();
 
   // special case: non-static lookup through class
   if (!pyobj) {
@@ -423,17 +418,17 @@ void* cpyrt::CPPDataMember::GetAddress(CPPInstance* pyobj) {
   // the proxy's internal offset is calculated from the enclosing class
   ptrdiff_t offset = 0;
   interop::TCppScope_t oisa = pyobj->ObjectIsA();
-  if (oisa != fEnclosingScope)
+  if (oisa != fEnclosingScope())
     offset =
-        interop::GetBaseOffset(oisa, fEnclosingScope, obj, 1 /* up-cast */);
+        interop::GetBaseOffset(oisa, fEnclosingScope(), obj, 1 /* up-cast */);
 
-  return (void*)((intptr_t)obj + offset + fOffset);
+  return (void*)((intptr_t)obj + offset + fOffset());
 }
 
 //-----------------------------------------------------------------------------
 std::string cpyrt::CPPDataMember::GetName() {
-  if (fFlags & kIsEnumType) {
-    PyObject* repr = PyObject_Repr(fDescription);
+  if (fFlags() & kIsEnumType) {
+    PyObject* repr = PyObject_Repr(fDescription());
     if (repr) {
       std::string res = PyUnicode_AsUTF8(repr);
       Py_DECREF(repr);
@@ -441,10 +436,10 @@ std::string cpyrt::CPPDataMember::GetName() {
     }
     PyErr_Clear();
     return "<unknown>";
-  } else if (fFlags & kIsEnumPrep) {
-    std::string fullName = PyUnicode_AsUTF8(fDescription);
+  } else if (fFlags() & kIsEnumPrep) {
+    std::string fullName = PyUnicode_AsUTF8(fDescription());
     return fullName.substr(fullName.rfind("::") + 2, std::string::npos);
   }
 
-  return PyUnicode_AsUTF8(fDescription);
+  return PyUnicode_AsUTF8(fDescription());
 }

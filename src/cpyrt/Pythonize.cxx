@@ -301,9 +301,7 @@ struct SequenceItemGetter : public CountedItemGetter {
 struct IterItemGetter : public ItemGetter {
   using ItemGetter::ItemGetter;
   Py_ssize_t size() override { return PyObject_LengthHint(fPyObject, 8); }
-  PyObject* get() override {
-    return (*(Py_TYPE(fPyObject)->tp_iternext))(fPyObject);
-  }
+  PyObject* get() override { return PyIter_Next(fPyObject); }
 };
 
 static ItemGetter* GetGetter(PyObject* args) {
@@ -579,22 +577,18 @@ PyObject* VectorArray(PyObject* self, PyObject* args, PyObject* kwargs) {
 
 //-----------------------------------------------------------------------------
 static PyObject* vector_iter(PyObject* v) {
-  vectoriterobject* vi = PyObject_GC_New(vectoriterobject, &VectorIter_Type);
+  vectoriterobject* vi = PyObject_GC_New(vectoriterobject, VectorIter_Type);
   if (!vi)
     return nullptr;
 
-  vi->ii_container = v;
+  vi->ii_container() = v;
 
   // tell the iterator code to set a life line if this container is a temporary
   // (checked before taking the iterator's own reference)
-  vi->vi_flags = vectoriterobject::kDefault;
-#if PY_VERSION_HEX >= 0x030e0000
-  if (PyUnstable_Object_IsUniqueReferencedTemporary(v) ||
-      (((CPPInstance*)v)->fFlags & CPPInstance::kIsValue))
-#else
-  if (Py_REFCNT(v) <= 1 || (((CPPInstance*)v)->fFlags & CPPInstance::kIsValue))
-#endif
-    vi->vi_flags = vectoriterobject::kNeedLifeLine;
+  vi->vi_flags() = vectoriterobject::kDefault;
+  if (Utility::IsTemporary(v) ||
+      (((CPPInstance*)v)->fFlags() & CPPInstance::kIsValue))
+    vi->vi_flags() = vectoriterobject::kNeedLifeLine;
 
   Py_INCREF(v);
 
@@ -604,18 +598,18 @@ static PyObject* vector_iter(PyObject* v) {
     PyObject* pyvalue_size =
         GetAttrDirect((PyObject*)Py_TYPE(v), PyStrings::gValueSize);
     if (pyvalue_size) {
-      vi->vi_stride = PyLong_AsLong(pyvalue_size);
+      vi->vi_stride() = PyLong_AsLong(pyvalue_size);
       Py_DECREF(pyvalue_size);
     } else {
       PyErr_Clear();
-      vi->vi_stride = 0;
+      vi->vi_stride() = 0;
     }
 
     if (PyLong_Check(pyvalue_type)) {
       interop::TCppType_t value_type = PyLong_AsVoidPtr(pyvalue_type);
       value_type = interop::ResolveType(value_type);
-      vi->vi_klass = interop::GetScopeFromType(value_type);
-      if (!vi->vi_klass) {
+      vi->vi_klass() = interop::GetScopeFromType(value_type);
+      if (!vi->vi_klass()) {
         // look for a special case of pointer to a class type (which is a
         // builtin, but it is more useful to treat it polymorphically by
         // allowing auto-downcasts)
@@ -624,60 +618,61 @@ static PyObject* vector_iter(PyObject* v) {
         interop::TCppScope_t c = interop::GetScope(clean_type);
         if (c &&
             TypeManip::compound(interop::GetTypeAsString(value_type)) == "*") {
-          vi->vi_klass = c;
-          vi->vi_flags = vectoriterobject::kIsPolymorphic;
+          vi->vi_klass() = c;
+          vi->vi_flags() = vectoriterobject::kIsPolymorphic;
         }
       }
       if (interop::IsPointerType(value_type))
-        vi->vi_flags = vectoriterobject::kIsPolymorphic;
-      if (vi->vi_klass) {
-        vi->vi_converter = nullptr;
-        if (!vi->vi_flags) {
+        vi->vi_flags() = vectoriterobject::kIsPolymorphic;
+      if (vi->vi_klass()) {
+        vi->vi_converter() = nullptr;
+        if (!vi->vi_flags()) {
           value_type = interop::ResolveType(value_type);
           if (interop::GetTypeAsString(value_type).back() !=
               '*') // meaning, object stored by-value
-            vi->vi_flags = vectoriterobject::kNeedLifeLine;
+            vi->vi_flags() = vectoriterobject::kNeedLifeLine;
         }
       } else
-        vi->vi_converter = CreateConverter(value_type);
-      if (!vi->vi_stride)
-        vi->vi_stride = interop::SizeOfType(value_type);
+        vi->vi_converter() = CreateConverter(value_type);
+      if (!vi->vi_stride())
+        vi->vi_stride() = interop::SizeOfType(value_type);
 
     } else if (CPPScope_Check(pyvalue_type)) {
-      vi->vi_klass = ((CPPClass*)pyvalue_type)->fCppType;
-      vi->vi_converter = nullptr;
-      if (!vi->vi_stride)
-        vi->vi_stride = interop::SizeOf(vi->vi_klass);
-      if (!vi->vi_flags)
-        vi->vi_flags = vectoriterobject::kNeedLifeLine;
+      vi->vi_klass() = ((CPPClass*)pyvalue_type)->fCppType();
+      vi->vi_converter() = nullptr;
+      if (!vi->vi_stride())
+        vi->vi_stride() = interop::SizeOf(vi->vi_klass());
+      if (!vi->vi_flags())
+        vi->vi_flags() = vectoriterobject::kNeedLifeLine;
     }
 
     PyObject* pydata = CallPyObjMethod(v, "__real_data");
-    if (!pydata || Utility::GetBuffer(pydata, '*', 1, vi->vi_data, false) == 0)
-      vi->vi_data = CPPInstance_Check(pydata)
-                        ? ((CPPInstance*)pydata)->GetObjectRaw()
-                        : nullptr;
+    if (!pydata ||
+        Utility::GetBuffer(pydata, '*', 1, vi->vi_data(), false) == 0)
+      vi->vi_data() = CPPInstance_Check(pydata)
+                          ? ((CPPInstance*)pydata)->GetObjectRaw()
+                          : nullptr;
     Py_XDECREF(pydata);
 
   } else {
     PyErr_Clear();
-    vi->vi_data = nullptr;
-    vi->vi_stride = 0;
-    vi->vi_converter = nullptr;
-    vi->vi_klass = nullptr;
-    vi->vi_flags = 0;
+    vi->vi_data() = nullptr;
+    vi->vi_stride() = 0;
+    vi->vi_converter() = nullptr;
+    vi->vi_klass() = nullptr;
+    vi->vi_flags() = 0;
   }
 
   Py_XDECREF(pyvalue_type);
 
-  vi->ii_pos = 0;
-  vi->ii_len = PySequence_Size(v);
+  vi->ii_pos() = 0;
+  vi->ii_len() = PySequence_Size(v);
 
   PyObject_GC_Track(vi);
   return (PyObject*)vi;
 }
 
-PyObject* VectorGetItem(CPPInstance* self, PySliceObject* index) {
+PyObject* VectorGetItem(CPPInstance* self, PyObject* index) {
   // Implement python's __getitem__ for std::vector<>s.
   if (PySlice_Check(index)) {
     if (!self->GetObject()) {
@@ -1037,8 +1032,8 @@ PyObject* LLSequenceIter(PyObject* self) {
       Py_DECREF(iter);
       return nullptr;
     }
-    PyObject* lliter = Py_TYPE(iter)->tp_iter(iter);
-    ((indexiterobject*)lliter)->ii_len = sz;
+    PyObject* lliter = PyObject_GetIter(iter);
+    ((indexiterobject*)lliter)->ii_len() = sz;
     Py_DECREF(iter);
     return lliter;
   }
@@ -1070,15 +1065,12 @@ PyObject* STLSequenceIter(PyObject* self) {
         PyTypeObject* itype = Py_TYPE(iter);
         if (!PyIter_Check(iter)) { // no tp_iternext, or the
                                    // _PyObject_NextNotImplemented sentinel
-          itype->tp_iternext = (iternextfunc)STLIterNext;
+          // setting the methods on the type updates its slots
           Utility::AddToClass((PyObject*)itype, "__next__",
                               (PyCFunction)STLIterNext, METH_NOARGS);
-          if (!itype->tp_iter) {
-            itype->tp_iter = (getiterfunc)PyObject_SelfIter;
+          if (!PyType_GetSlot(itype, Py_tp_iter))
             Utility::AddToClass((PyObject*)itype, "__iter__",
                                 (PyCFunction)PyObject_SelfIter, METH_NOARGS);
-          }
-          PyType_Modified(itype);
         }
         // use the data member cache to store extra state on the iterator
         // object, without it being visible on the Python side
@@ -1106,14 +1098,14 @@ PyObject* STLSequenceIter(PyObject* self) {
 //- generic iterator support over a sequence with operator[] and size ---------
 //-----------------------------------------------------------------------------
 static PyObject* index_iter(PyObject* c) {
-  indexiterobject* ii = PyObject_GC_New(indexiterobject, &IndexIter_Type);
+  indexiterobject* ii = PyObject_GC_New(indexiterobject, IndexIter_Type);
   if (!ii)
     return nullptr;
 
   Py_INCREF(c);
-  ii->ii_container = c;
-  ii->ii_pos = 0;
-  ii->ii_len = PySequence_Size(c);
+  ii->ii_container() = c;
+  ii->ii_pos() = 0;
+  ii->ii_len() = PySequence_Size(c);
 
   PyObject_GC_Track(ii);
   return (PyObject*)ii;
@@ -1185,7 +1177,7 @@ PyObject* SmartPtrInit(PyObject* self, PyObject* args, PyObject* /* kwds */) {
     if (result && PyTuple_GET_SIZE(args) == 1 &&
         CPPInstance_Check(PyTuple_GET_ITEM(args, 0))) {
       CPPInstance* cppinst = (CPPInstance*)PyTuple_GET_ITEM(args, 0);
-      if (!(cppinst->fFlags & CPPInstance::kIsSmartPtr))
+      if (!(cppinst->fFlags() & CPPInstance::kIsSmartPtr))
         cppinst->CppOwns();
     }
     return result;
@@ -1442,11 +1434,20 @@ PyObject* UTF8Str(PyObject* self) {
   return str_res;
 }
 
+Py_hash_t STLStringHash(PyObject* self);
+
+PyObject* STLStringHashMethod(PyObject* self, PyObject*) {
+  Py_hash_t h = STLStringHash(self);
+  if (h == -1 && PyErr_Occurred())
+    return nullptr;
+  return PyLong_FromSsize_t(h);
+}
+
 Py_hash_t STLStringHash(PyObject* self) {
   // std::string objects hash to the same values as Python strings to allow
   // matches in dictionaries etc.
   PyObject* data = STLStringGetData(self, false);
-  Py_hash_t h = PyUnicode_Type.tp_hash(data);
+  Py_hash_t h = PyObject_Hash(data);
   Py_DECREF(data);
   return h;
 }
@@ -1692,7 +1693,7 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
   const bool has_value_semantics = IsTemplatedSTLClass(name, "optional") ||
                                    IsTemplatedSTLClass(name, "expected");
   if (HasAttrDirect(pyclass, PyStrings::gDeref) &&
-      !interop::IsSmartPtr(klass->fCppType)) {
+      !interop::IsSmartPtr(klass->fCppType())) {
     if (has_value_semantics)
       Utility::AddToClass(pyclass, "__getattr__", (PyCFunction)ValueGetAttr,
                           METH_O);
@@ -1700,7 +1701,7 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
       Utility::AddToClass(pyclass, "__getattr__", (PyCFunction)DeRefGetAttr,
                           METH_O);
   } else if (HasAttrDirect(pyclass, PyStrings::gFollow) &&
-             !interop::IsSmartPtr(klass->fCppType))
+             !interop::IsSmartPtr(klass->fCppType()))
     Utility::AddToClass(pyclass, "__getattr__", (PyCFunction)FollowGetAttr,
                         METH_O);
 
@@ -1723,13 +1724,14 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
     Utility::AddToClass(pyclass, "__contains__", "contains");
   }
 
+  // Note: setting the methods on the class below updates its slots
   if (!IsTemplatedSTLClass(name, "vector") && // vector is dealt with below
-      !((PyTypeObject*)pyclass)->tp_iter) {
+      !PyType_GetSlot((PyTypeObject*)pyclass, Py_tp_iter)) {
     if (HasAttrDirect(pyclass, PyStrings::gBegin) &&
         HasAttrDirect(pyclass, PyStrings::gEnd)) {
       // obtain the name of the return type
       const auto& methods =
-          interop::GetMethodsFromName(klass->fCppType, "begin");
+          interop::GetMethodsFromName(klass->fCppType(), "begin");
       if (!methods.empty()) {
         // check return type; if not explicitly an iterator, add it to the
         // "known" return types to add the "next" method on use
@@ -1744,7 +1746,6 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
 
         if (isIterator) {
           // install iterator protocol a la STL
-          ((PyTypeObject*)pyclass)->tp_iter = (getiterfunc)STLSequenceIter;
           Utility::AddToClass(pyclass, "__iter__", (PyCFunction)STLSequenceIter,
                               METH_NOARGS);
         } else {
@@ -1754,14 +1755,14 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
           std::string resolved = interop::ResolveName(resname);
           if (resolved.back() == '*' &&
               interop::IsBuiltin(resolved.substr(0, resolved.size() - 1))) {
-            ((PyTypeObject*)pyclass)->tp_iter = (getiterfunc)LLSequenceIter;
             Utility::AddToClass(pyclass, "__iter__",
                                 (PyCFunction)LLSequenceIter, METH_NOARGS);
           }
         }
       }
     }
-    if (!((PyTypeObject*)pyclass)->tp_iter && // no iterator resolved
+    if (!PyType_GetSlot((PyTypeObject*)pyclass,
+                        Py_tp_iter) && // no iterator resolved
         HasAttrDirect(pyclass, PyStrings::gGetItem) &&
         PyObject_HasAttr(pyclass, PyStrings::gLen)) {
       // Python will iterate over __getitem__ using integers, but C++ operator[]
@@ -1769,7 +1770,6 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
       // if beyond size()) works in some cases but would mess up if operator[]
       // is meant to implement an associative container. So, this has to be
       // implemented as an iterator protocol.
-      ((PyTypeObject*)pyclass)->tp_iter = (getiterfunc)index_iter;
       Utility::AddToClass(pyclass, "__iter__", (PyCFunction)index_iter,
                           METH_NOARGS);
     }
@@ -1779,11 +1779,11 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
   // allows comparisons to None; if no operator is available, a hook is
   // installed for lazy lookups in the global and/or class namespace
   if (HasAttrDirect(pyclass, PyStrings::gEq, true) &&
-      interop::GetMethodsFromName(klass->fCppType, "__eq__").empty()) {
+      interop::GetMethodsFromName(klass->fCppType(), "__eq__").empty()) {
     PyObject* cppol = PyObject_GetAttr(pyclass, PyStrings::gEq);
-    if (!klass->fOperators)
-      klass->fOperators = new Utility::PyOperators();
-    klass->fOperators->fEq = cppol;
+    if (!klass->fOperators())
+      klass->fOperators() = new Utility::PyOperators();
+    klass->fOperators()->fEq = cppol;
     // re-insert the forwarding __eq__ from the CPPInstance in case there was a
     // Python-side override in the base class
     static PyObject* top_eq = nullptr;
@@ -1797,11 +1797,11 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
   }
 
   if (HasAttrDirect(pyclass, PyStrings::gNe, true) &&
-      interop::GetMethodsFromName(klass->fCppType, "__ne__").empty()) {
+      interop::GetMethodsFromName(klass->fCppType(), "__ne__").empty()) {
     PyObject* cppol = PyObject_GetAttr(pyclass, PyStrings::gNe);
-    if (!klass->fOperators)
-      klass->fOperators = new Utility::PyOperators();
-    klass->fOperators->fNe = cppol;
+    if (!klass->fOperators())
+      klass->fOperators() = new Utility::PyOperators();
+    klass->fOperators()->fNe = cppol;
     // re-insert the forwarding __ne__ (same reason as above for __eq__)
     static PyObject* top_ne = nullptr;
     if (!top_ne) {
@@ -1826,10 +1826,10 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
     Utility::AddToClass(pyclass, "__str__", (PyCFunction)UTF8Str, METH_NOARGS);
   }
 
-  if (interop::IsAggregate(((CPPClass*)pyclass)->fCppType) &&
+  if (interop::IsAggregate(((CPPClass*)pyclass)->fCppType()) &&
       name.compare(0, 5, "std::", 5) != 0) {
     // create a pseudo-constructor to allow initializer-style object creation
-    interop::TCppScope_t kls = ((CPPClass*)pyclass)->fCppType;
+    interop::TCppScope_t kls = ((CPPClass*)pyclass)->fCppType();
     std::vector<interop::TCppScope_t> datamems;
     interop::GetDatamembers(kls, datamems);
     if (!datamems.empty()) {
@@ -1922,7 +1922,7 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
     // std::vector<bool> is a special case in C++
     if (!sVectorBoolTypeID)
       sVectorBoolTypeID = interop::GetScope("std::vector<bool>");
-    if (klass->fCppType == sVectorBoolTypeID) {
+    if (klass->fCppType() == sVectorBoolTypeID) {
       Utility::AddToClass(pyclass, "__getitem__",
                           (PyCFunction)VectorBoolGetItem, METH_O);
       Utility::AddToClass(pyclass, "__setitem__",
@@ -1946,7 +1946,8 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
       }
 
       // vector-optimized iterator protocol
-      ((PyTypeObject*)pyclass)->tp_iter = (getiterfunc)vector_iter;
+      Utility::AddToClass(pyclass, "__iter__", (PyCFunction)vector_iter,
+                          METH_NOARGS);
 
       // optimized __iadd__
       Utility::AddToClass(pyclass, "__iadd__", (PyCFunction)VectorIAdd,
@@ -2036,13 +2037,11 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
                         METH_VARARGS | METH_KEYWORDS);
   }
 
-  else if (!((PyTypeObject*)pyclass)->tp_iter &&
+  else if (!PyType_GetSlot((PyTypeObject*)pyclass, Py_tp_iter) &&
            (name.find("iterator") != std::string::npos ||
             gIteratorTypes.find(name) != gIteratorTypes.end())) {
-    ((PyTypeObject*)pyclass)->tp_iternext = (iternextfunc)STLIterNext;
     Utility::AddToClass(pyclass, "__next__", (PyCFunction)STLIterNext,
                         METH_NOARGS);
-    ((PyTypeObject*)pyclass)->tp_iter = (getiterfunc)PyObject_SelfIter;
     Utility::AddToClass(pyclass, "__iter__", (PyCFunction)PyObject_SelfIter,
                         METH_NOARGS);
   }
@@ -2084,7 +2083,8 @@ bool cpyrt::Pythonize(PyObject* pyclass, interop::TCppScope_t scope) {
                         METH_O);
 
     // to allow use of std::string in dictionaries and findable with str
-    ((PyTypeObject*)pyclass)->tp_hash = (hashfunc)STLStringHash;
+    Utility::AddToClass(pyclass, "__hash__", (PyCFunction)STLStringHashMethod,
+                        METH_NOARGS);
   }
 
   else if (name == "std::basic_string_view<char>" ||

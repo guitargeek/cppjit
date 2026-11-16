@@ -258,6 +258,17 @@ static inline Py_ssize_t PyObject_LengthHint(PyObject* o,
 }
 #endif
 
+// Py_HashPointer is not part of the limited API; same algorithm
+static inline Py_hash_t cpyrt_HashPointer(const void* ptr) {
+  size_t y = (size_t)ptr;
+  // bottom 3 or 4 bits are likely to be 0; rotate y by 4 to avoid collisions
+  y = (y >> 4) | (y << (8 * sizeof(void*) - 4));
+  Py_hash_t x = (Py_hash_t)y;
+  return x == -1 ? -2 : x;
+}
+
+#include <atomic>
+
 namespace cppjit::cpyrt {
 
 // Type slots, through the accessor that works for static and heap types
@@ -283,6 +294,31 @@ inline int PyType_SetAttro(PyObject* pyclass, PyObject* pyname,
 
 // Name of a type, for diagnostics.
 std::string GetTypeName(PyTypeObject* type);
+
+// Instance data of the cpyrt extension types. These are heap types with a
+// negative basicsize (PEP 697): each keeps its own state in a block that
+// follows the layout of its base, which is opaque in the stable ABI. The
+// offset of that block is the same for all instances of the type and of its
+// subtypes, so it is looked up once, from the first instance seen.
+class TypeDataOffset {
+public:
+  void* Get(const void* self, PyTypeObject* type) {
+    Py_ssize_t offset = fOffset.load(std::memory_order_relaxed);
+    if (offset < 0) {
+      offset = (char*)PyObject_GetTypeData((PyObject*)self, type) - (char*)self;
+      fOffset.store(offset, std::memory_order_relaxed);
+    }
+    return (char*)self + offset;
+  }
+
+private:
+  std::atomic<Py_ssize_t> fOffset{-1};
+};
+
+// Create a new instance of an extension type through its tp_new.
+inline PyObject* NewInstance(PyTypeObject* type) {
+  return GetSlot<newfunc>(type, Py_tp_new)(type, nullptr, nullptr);
+}
 
 } // namespace cppjit::cpyrt
 // --------------------------------------------------------------------------

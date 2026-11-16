@@ -363,7 +363,7 @@ static PyObject* addressof(PyObject* /* dummy */, PyObject* args,
 
     // overload if unambiguous
     if (CPPOverload_CheckExact(arg0)) {
-      const auto& methods = ((CPPOverload*)arg0)->fMethodInfo->fMethods;
+      const auto& methods = ((CPPOverload*)arg0)->fMethodInfo()->fMethods;
       if (methods.size() != 1) {
         PyErr_SetString(PyExc_TypeError, "overload is not unambiguous");
         return nullptr;
@@ -449,7 +449,8 @@ static PyObject* AsCTypes(PyObject* /* unused */, PyObject* args,
     Py_DECREF(ct_cvoidp); // module keeps a reference
   }
 
-  PyObject* ref = ct_cvoidp->tp_new(ct_cvoidp, nullptr, nullptr);
+  PyObject* ref =
+      GetSlot<newfunc>(ct_cvoidp, Py_tp_new)(ct_cvoidp, nullptr, nullptr);
   *(void**)((cpyrt_tagCDataObject*)ref)->b_ptr() = addr;
   ((cpyrt_tagCDataObject*)ref)->b_needsfree() = 0;
   return ref;
@@ -464,7 +465,7 @@ static PyObject* AsMemoryView(PyObject* /* unused */, PyObject* pyobject) {
   }
 
   CPPInstance* pyobj = (CPPInstance*)pyobject;
-  interop::TCppScope_t klass = ((CPPClass*)Py_TYPE(pyobject))->fCppType;
+  interop::TCppScope_t klass = ((CPPClass*)Py_TYPE(pyobject))->fCppType();
 
   Py_ssize_t array_len = pyobj->ArrayLength();
 
@@ -510,7 +511,7 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
   PyObject* arg1 = PyTuple_GET_ITEM(args, 1);
   if (!PyUnicode_Check(arg1)) { // not string, then class
     if (CPPScope_Check(arg1))
-      cast_type = ((CPPClass*)arg1)->fCppType;
+      cast_type = ((CPPClass*)arg1)->fCppType();
     else
       arg1 = PyObject_GetAttr(arg1, PyStrings::gName);
   } else
@@ -540,7 +541,7 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
         arg0_pyobj->ObjectIsA(false /* check_smart */);
 
     bool isPython = CPPScope_Check(arg1) &&
-                    (((CPPClass*)arg1)->fFlags & CPPScope::kIsPython);
+                    (((CPPClass*)arg1)->fFlags() & CPPScope::kIsPython);
 
     if (cur_type == cast_type && !isPython) {
       Py_INCREF(arg0); // nothing to do
@@ -577,10 +578,10 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
 
     // ownership is taken over as needed, again following the principle of
     // "least surprise" as most likely only the cast object will be retained
-    bool owns = arg0_pyobj->fFlags & CPPInstance::kIsOwner;
+    bool owns = arg0_pyobj->fFlags() & CPPInstance::kIsOwner;
     // allocation flags travels with the ownership
     const unsigned allocFlags =
-        arg0_pyobj->fFlags &
+        arg0_pyobj->fFlags() &
         (CPPInstance::kIsMalloc | CPPInstance::kIsArrayAlloc |
          CPPInstance::kIsNoConstruct);
 
@@ -591,7 +592,7 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
           cast_type, owns ? CPPInstance::kIsOwner : 0);
       if (owns && pyobj) {
         arg0_pyobj->CppOwns();
-        ((CPPInstance*)pyobj)->fFlags |= allocFlags;
+        ((CPPInstance*)pyobj)->fFlags() |= allocFlags;
       }
       return pyobj;
 
@@ -600,8 +601,7 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
       // able to perform a lookup of the original dispatch object and if found,
       // return original
       void* cast_address = (void*)((intptr_t)address.data + offset);
-      PyObject* pyobj =
-          ((PyTypeObject*)arg1)->tp_new((PyTypeObject*)arg1, nullptr, nullptr);
+      PyObject* pyobj = NewInstance((PyTypeObject*)arg1);
       ((CPPInstance*)pyobj)->GetObjectRaw() = cast_address;
 
       PyObject* dispproxy = cpyrt::GetScopeProxy(cast_type);
@@ -624,7 +624,7 @@ static PyObject* BindObject(PyObject*, PyObject* args, PyObject* kwds) {
       if (pyobj && owns) {
         arg0_pyobj->CppOwns();
         ((CPPInstance*)pyobj)->PythonOwns();
-        ((CPPInstance*)pyobj)->fFlags |= allocFlags;
+        ((CPPInstance*)pyobj)->fFlags() |= allocFlags;
       }
 
       return pyobj;
@@ -686,11 +686,15 @@ static PyObject* BindValue(PyObject*, PyObject* args, PyObject* kwds) {
 
   std::vector<cpyrt::dim_t> dims;
   if (pydims && pydims != Py_None) {
-    PyObject* seq =
-        PySequence_Fast(pydims, "dims must be a sequence of integers");
-    if (!seq)
+    PyObject* seq = PySequence_Tuple(pydims);
+    if (!seq) {
+      if (PyErr_ExceptionMatches(PyExc_TypeError)) {
+        PyErr_Clear();
+        PyErr_SetString(PyExc_TypeError, "dims must be a sequence of integers");
+      }
       return nullptr;
-    Py_ssize_t ndim = PySequence_Fast_GET_SIZE(seq);
+    }
+    Py_ssize_t ndim = PyTuple_GET_SIZE(seq);
     if (ndim == 0) {
       Py_DECREF(seq);
       PyErr_SetString(PyExc_ValueError, "dims must be a non-empty sequence");
@@ -698,8 +702,7 @@ static PyObject* BindValue(PyObject*, PyObject* args, PyObject* kwds) {
     }
     dims.reserve(ndim);
     for (Py_ssize_t i = 0; i < ndim; ++i) {
-      cpyrt::dim_t d =
-          (cpyrt::dim_t)PyLong_AsSsize_t(PySequence_Fast_GET_ITEM(seq, i));
+      cpyrt::dim_t d = (cpyrt::dim_t)PyLong_AsSsize_t(PyTuple_GET_ITEM(seq, i));
       if (d == (cpyrt::dim_t)-1 && PyErr_Occurred()) {
         Py_DECREF(seq);
         return nullptr;
@@ -763,7 +766,7 @@ static PyObject* Move(PyObject*, PyObject* pyobject) {
     return nullptr;
   }
 
-  ((CPPInstance*)pyobject)->fFlags |= CPPInstance::kIsRValue;
+  ((CPPInstance*)pyobject)->fFlags() |= CPPInstance::kIsRValue;
   Py_INCREF(pyobject);
   return pyobject;
 }
@@ -820,7 +823,7 @@ static PyObject* PinType(PyObject*, PyObject* pyclass) {
     return nullptr;
   }
 
-  gPinnedTypes.insert(((CPPClass*)pyclass)->fCppType);
+  gPinnedTypes.insert(((CPPClass*)pyclass)->fCppType());
 
   Py_RETURN_NONE;
 }
@@ -865,7 +868,7 @@ static PyObject* SetOwnership(PyObject*, PyObject* args) {
   // Set the ownership (True is python-owns) for the given object.
   CPPInstance* pyobj = nullptr;
   PyObject* pykeep = nullptr;
-  if (!PyArg_ParseTuple(args, const_cast<char*>("O!O!"), &CPPInstance_Type,
+  if (!PyArg_ParseTuple(args, const_cast<char*>("O!O!"), CPPInstance_Type,
                         (void*)&pyobj, &PyLong_Type, &pykeep))
     return nullptr;
 
@@ -1003,51 +1006,44 @@ static int Exec(PyObject* module) {
   // Pythonizations ...
   PyModule_AddObject(gThisModule, "UserExceptions", PyDict_New());
 
-  // inject meta type
-  if (!Utility::InitProxy(gThisModule, &CPPScope_Type, "CPPScope"))
-    return -1;
-
-  // inject object proxy type
-  if (!Utility::InitProxy(gThisModule, &CPPInstance_Type, "CPPInstance"))
+  // inject meta type, object proxy type, and then the meta type's __new__,
+  // which can only be added after the object proxy type is created
+  if (!CPPScope_InitType(gThisModule) || !CPPInstance_InitType(gThisModule) ||
+      !CPPScope_InstallNew())
     return -1;
 
   // inject exception object proxy type
-  if (!Utility::InitProxy(gThisModule, &CPPExcInstance_Type, "CPPExcInstance"))
+  if (!CPPExcInstance_InitType(gThisModule))
     return -1;
 
   // inject method proxy type
-  if (!Utility::InitProxy(gThisModule, &CPPOverload_Type, "CPPOverload"))
+  if (!CPPOverload_InitType(gThisModule))
     return -1;
 
   // inject template proxy type
-  if (!Utility::InitProxy(gThisModule, &TemplateProxy_Type, "TemplateProxy"))
+  if (!TemplateProxy_InitType(gThisModule))
     return -1;
 
   // inject property proxy type
-  if (!Utility::InitProxy(gThisModule, &CPPDataMember_Type, "CPPDataMember"))
+  if (!CPPDataMember_InitType(gThisModule))
     return -1;
 
   if (!Utility::InitProxy(gThisModule, &CustomInstanceMethod_Type,
                           "InstanceMethod"))
     return -1;
 
-  if (!Utility::InitProxy(gThisModule, &TupleOfInstances_Type, "InstanceArray"))
+  // arrays of instances and their iterator
+  if (!TupleOfInstances_InitTypes(gThisModule))
     return -1;
 
-  if (!Utility::InitProxy(gThisModule, &LowLevelView_Type, "LowLevelView"))
+  if (!LowLevelView_InitType(gThisModule))
     return -1;
 
   if (!Utility::InitProxy(gThisModule, &PyNullPtr_t_Type, "nullptr_t"))
     return -1;
 
-  // custom iterators
-  if (PyType_Ready(&InstanceArrayIter_Type) < 0)
-    return -1;
-
-  if (PyType_Ready(&IndexIter_Type) < 0)
-    return -1;
-
-  if (PyType_Ready(&VectorIter_Type) < 0)
+  // custom iterators and typedefs to pointers
+  if (!CustomPyTypes_InitTypes(gThisModule))
     return -1;
 
   // inject identifiable nullptr and default

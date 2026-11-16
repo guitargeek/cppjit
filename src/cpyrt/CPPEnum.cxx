@@ -47,18 +47,18 @@ PyObject* cpyrt::pyval_from_enum(const std::string& enum_type, PyObject* pytype,
   if (pytype && btype) {
     PyObject* args = PyTuple_New(1);
     PyTuple_SET_ITEM(args, 0, bval);
-    bval = ((PyTypeObject*)btype)->tp_new((PyTypeObject*)pytype, args, nullptr);
+    bval = GetSlot<newfunc>((PyTypeObject*)btype,
+                            Py_tp_new)((PyTypeObject*)pytype, args, nullptr);
     Py_DECREF(args);
   }
   return bval;
 }
 
 //- enum methods -------------------------------------------------------------
-static int enum_setattro(PyObject* /* pyclass */, PyObject* /* pyname */,
-                         PyObject* /* pyval */) {
-  // Helper to make enums read-only.
+static PyObject* enum_setattr(PyObject* /* pyclass */, PyObject* /* args */) {
+  // Helper to make enums read-only (as __setattr__ of the meta class).
   PyErr_SetString(PyExc_TypeError, "enum values are read-only");
-  return -1;
+  return nullptr;
 }
 
 //----------------------------------------------------------------------------
@@ -175,7 +175,8 @@ cpyrt::CPPEnum* cpyrt::CPPEnum_New(const std::string& name,
     PyObject* args =
         Py_BuildValue("sO{}", (name + "_meta").c_str(), pymetabases);
     Py_DECREF(pymetabases);
-    PyObject* pymeta = PyType_Type.tp_new(Py_TYPE(pyside_type), args, nullptr);
+    PyObject* pymeta = GetSlot<newfunc>(&PyType_Type, Py_tp_new)(
+        Py_TYPE(pyside_type), args, nullptr);
     Py_DECREF(args);
 
     // prepare the base class
@@ -208,14 +209,20 @@ cpyrt::CPPEnum* cpyrt::CPPEnum_New(const std::string& name,
     args = Py_BuildValue("sOO", name.c_str(), pybases, dct);
     Py_DECREF(pybases);
     Py_DECREF(dct);
-    pyenum =
-        ((PyTypeObject*)pymeta)->tp_new((PyTypeObject*)pymeta, args, nullptr);
+    pyenum = GetSlot<newfunc>((PyTypeObject*)pymeta,
+                              Py_tp_new)((PyTypeObject*)pymeta, args, nullptr);
 
-    // add pythonizations
+    // add pythonizations; str() of the values is the repr() of the base
     Utility::AddToClass((PyObject*)Py_TYPE(pyenum), "__ctype__",
                         (PyCFunction)enum_ctype, METH_VARARGS | METH_KEYWORDS);
-    ((PyTypeObject*)pyenum)->tp_repr = enum_repr;
-    ((PyTypeObject*)pyenum)->tp_str = ((PyTypeObject*)pyside_type)->tp_repr;
+    Utility::AddToClass(pyenum, "__repr__", (PyCFunction)enum_repr,
+                        METH_NOARGS);
+    PyObject* base_repr = PyObject_GetAttr(pyside_type, PyStrings::gRepr);
+    if (base_repr) {
+      PyType_SetAttro(pyenum, PyStrings::gStr, base_repr);
+      Py_DECREF(base_repr);
+    } else
+      PyErr_Clear();
 
     // collect the enum values
     std::vector<interop::TCppScope_t> econstants =
@@ -239,7 +246,8 @@ cpyrt::CPPEnum* cpyrt::CPPEnum_New(const std::string& name,
     }
 
     // disable writing onto enum values
-    ((PyTypeObject*)pymeta)->tp_setattro = enum_setattro;
+    Utility::AddToClass(pymeta, "__setattr__", (PyCFunction)enum_setattr,
+                        METH_VARARGS);
 
     // final cleanup
     Py_DECREF(args);

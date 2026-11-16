@@ -6,6 +6,7 @@ using namespace cppjit;
 #include "CustomPyTypes.h"
 #include "LowLevelViews.h"
 #include "PyStrings.h"
+#include "Utility.h"
 
 // Standard
 #include <assert.h>
@@ -45,16 +46,16 @@ static inline Py_ssize_t fake_max(size_t elemsize) {
 static cpyrt::LowLevelView* ll_new(PyTypeObject* subtype, PyObject*,
                                    PyObject*) {
   // Create a new low level ptr type
-  cpyrt::LowLevelView* pyobj =
-      (cpyrt::LowLevelView*)subtype->tp_alloc(subtype, 0);
+  cpyrt::LowLevelView* pyobj = (cpyrt::LowLevelView*)cpyrt::GetSlot<allocfunc>(
+      subtype, Py_tp_alloc)(subtype, 0);
   if (!pyobj)
     return nullptr;
 
-  memset(&pyobj->fBufInfo, 0, sizeof(Py_buffer));
-  (intptr_t&)pyobj->fBufInfo.internal |= cpyrt::LowLevelView::kIsCppArray;
-  pyobj->fBuf = nullptr;
-  pyobj->fConverter = nullptr;
-  pyobj->fElemCnv = nullptr;
+  memset(&pyobj->fBufInfo(), 0, sizeof(Py_buffer));
+  (intptr_t&)pyobj->fBufInfo().internal |= cpyrt::LowLevelView::kIsCppArray;
+  pyobj->fBuf() = nullptr;
+  pyobj->fConverter() = nullptr;
+  pyobj->fElemCnv() = nullptr;
 
   return pyobj;
 }
@@ -62,29 +63,33 @@ static cpyrt::LowLevelView* ll_new(PyTypeObject* subtype, PyObject*,
 //----------------------------------------------------------------------------
 static void ll_dealloc(cpyrt::LowLevelView* pyobj) {
   // Destruction requires the deletion of the converter (if any)
-  PyMem_Free(pyobj->fBufInfo.shape);
-  PyMem_Free(pyobj->fBufInfo.strides);
-  if ((intptr_t)pyobj->fBufInfo.internal & cpyrt::LowLevelView::kIsOwner) {
-    if ((intptr_t)pyobj->fBufInfo.internal & cpyrt::LowLevelView::kIsCppArray)
-      delete[] pyobj->fBuf;
+  PyMem_Free(pyobj->fBufInfo().shape);
+  PyMem_Free(pyobj->fBufInfo().strides);
+  if ((intptr_t)pyobj->fBufInfo().internal & cpyrt::LowLevelView::kIsOwner) {
+    if ((intptr_t)pyobj->fBufInfo().internal & cpyrt::LowLevelView::kIsCppArray)
+      delete[] pyobj->fBuf();
     else
-      free(pyobj->fBuf);
+      free(pyobj->fBuf());
   }
 
-  if (pyobj->fElemCnv != pyobj->fConverter && pyobj->fElemCnv &&
-      pyobj->fElemCnv->HasState())
-    delete pyobj->fElemCnv;
+  if (pyobj->fElemCnv() != pyobj->fConverter() && pyobj->fElemCnv() &&
+      pyobj->fElemCnv()->HasState())
+    delete pyobj->fElemCnv();
 
-  if (pyobj->fConverter && pyobj->fConverter->HasState())
-    delete pyobj->fConverter;
+  if (pyobj->fConverter() && pyobj->fConverter()->HasState())
+    delete pyobj->fConverter();
 
-  Py_TYPE(pyobj)->tp_free((PyObject*)pyobj);
+  // a heap type releases the reference its instances hold on it
+  PyTypeObject* tp = Py_TYPE((PyObject*)pyobj);
+  cpyrt::GetSlot<freefunc>(tp, Py_tp_free)((PyObject*)pyobj);
+  Py_DECREF(tp);
 }
 
 //----------------------------------------------------------------------------
 #define CPYRT_LL_FLAG_GETSET(name, flag, doc)                                  \
   static PyObject* ll_get##name(cpyrt::LowLevelView* pyobj) {                  \
-    return PyBool_FromLong((long)((intptr_t)pyobj->fBufInfo.internal & flag)); \
+    return PyBool_FromLong(                                                    \
+        (long)((intptr_t)pyobj->fBufInfo().internal & flag));                  \
   }                                                                            \
                                                                                \
   static int ll_set##name(cpyrt::LowLevelView* pyobj, PyObject* value,         \
@@ -97,9 +102,9 @@ static void ll_dealloc(cpyrt::LowLevelView* pyobj) {
     }                                                                          \
                                                                                \
     if ((bool)settrue)                                                         \
-      (intptr_t&)pyobj->fBufInfo.internal |= flag;                             \
+      (intptr_t&)pyobj->fBufInfo().internal |= flag;                           \
     else                                                                       \
-      (intptr_t&)pyobj->fBufInfo.internal &= ~flag;                            \
+      (intptr_t&)pyobj->fBufInfo().internal &= ~flag;                          \
                                                                                \
     return 0;                                                                  \
   }
@@ -111,7 +116,7 @@ CPYRT_LL_FLAG_GETSET(cpparray,  cpyrt::LowLevelView::kIsCppArray, __cpp_array__)
 
 //---------------------------------------------------------------------------
 static PyObject* ll_typecode(cpyrt::LowLevelView* self, void*) {
-  return PyUnicode_FromString(self->fBufInfo.format);
+  return PyUnicode_FromString(self->fBufInfo().format);
 }
 
 //- Copy memoryview buffers =================================================
@@ -276,14 +281,14 @@ static char* lookup_dimension(Py_buffer& view, char* ptr, int dim,
 //---------------------------------------------------------------------------
 static inline void* ptr_from_index(cpyrt::LowLevelView* llview,
                                    Py_ssize_t index) {
-  Py_buffer& view = llview->fBufInfo;
+  Py_buffer& view = llview->fBufInfo();
   return lookup_dimension(view, (char*)llview->get_buf(), 0, index);
 }
 
 // Get the pointer to the item at tuple.
 //---------------------------------------------------------------------------
 static void* ptr_from_tuple(cpyrt::LowLevelView* llview, PyObject* tup) {
-  Py_buffer& view = llview->fBufInfo;
+  Py_buffer& view = llview->fBufInfo();
 
   Py_ssize_t nindices = PyTuple_GET_SIZE(tup);
   if (nindices > view.ndim) {
@@ -315,7 +320,7 @@ static void* ptr_from_tuple(cpyrt::LowLevelView* llview, PyObject* tup) {
 static Py_ssize_t ll_length(cpyrt::LowLevelView* self) {
   if (!self->get_buf())
     return 0;
-  return self->fBufInfo.ndim == 0 ? 1 : self->fBufInfo.shape[0];
+  return self->fBufInfo().ndim == 0 ? 1 : self->fBufInfo().shape[0];
 }
 
 //---------------------------------------------------------------------------
@@ -381,7 +386,7 @@ static Py_ssize_t is_multiindex(PyObject* key) {
 // The function is used in ll_subscript() and ll_as_sequence.
 //---------------------------------------------------------------------------
 static PyObject* ll_item(cpyrt::LowLevelView* self, Py_ssize_t index) {
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
 
   if (!self->get_buf()) {
     PyErr_SetString(PyExc_ReferenceError, "attempt to access a null-pointer");
@@ -396,9 +401,9 @@ static PyObject* ll_item(cpyrt::LowLevelView* self, Py_ssize_t index) {
   void* ptr = ptr_from_index(self, index);
   if (ptr) {
     bool isfix = (intptr_t)view.internal & cpyrt::LowLevelView::kIsFixed;
-    if (self->fBufInfo.ndim == 1 || !isfix)
-      return self->fConverter->FromMemory(ptr);
-    return self->fConverter->FromMemory((void*)&ptr);
+    if (self->fBufInfo().ndim == 1 || !isfix)
+      return self->fConverter()->FromMemory(ptr);
+    return self->fConverter()->FromMemory((void*)&ptr);
   }
 
   return nullptr; // error already set by lookup_dimension
@@ -407,7 +412,7 @@ static PyObject* ll_item(cpyrt::LowLevelView* self, Py_ssize_t index) {
 // Return the item at position *key* (a tuple of indices).
 //---------------------------------------------------------------------------
 static PyObject* ll_item_multi(cpyrt::LowLevelView* self, PyObject* tup) {
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
   Py_ssize_t nindices = PyTuple_GET_SIZE(tup);
 
   if (nindices < view.ndim) {
@@ -419,7 +424,7 @@ static PyObject* ll_item_multi(cpyrt::LowLevelView* self, PyObject* tup) {
   void* ptr = ptr_from_tuple(self, tup);
 
   // if there's an error, it was already set by lookup_dimension
-  return ptr ? self->fElemCnv->FromMemory(ptr) : nullptr;
+  return ptr ? self->fElemCnv()->FromMemory(ptr) : nullptr;
 }
 
 // llp[obj] returns an object holding the data for one element if obj
@@ -430,11 +435,11 @@ static PyObject* ll_item_multi(cpyrt::LowLevelView* self, PyObject* tup) {
 // but not with anything else.
 //---------------------------------------------------------------------------
 static PyObject* ll_subscript(cpyrt::LowLevelView* self, PyObject* key) {
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
 
   if (view.ndim == 0) {
     if (PyTuple_Check(key) && PyTuple_GET_SIZE(key) == 0) {
-      return self->fConverter->FromMemory(self->get_buf());
+      return self->fConverter()->FromMemory(self->get_buf());
     } else if (key == Py_Ellipsis) {
       Py_INCREF(self);
       return (PyObject*)self;
@@ -467,11 +472,11 @@ static PyObject* ll_subscript(cpyrt::LowLevelView* self, PyObject* key) {
           slice_buf[i * isize + j] = buf[(start + cur) * isize + j];
       }
 
-      cpyrt::LowLevelView* ll = self->fCreator(slice_buf, {1, slicelen});
+      cpyrt::LowLevelView* ll = self->fCreator()(slice_buf, {1, slicelen});
       if (!ll)
         delete[] slice_buf;
       else
-        (intptr_t&)ll->fBufInfo.internal |= cpyrt::LowLevelView::kIsOwner;
+        (intptr_t&)ll->fBufInfo().internal |= cpyrt::LowLevelView::kIsOwner;
 
       return (PyObject*)ll;
 
@@ -497,7 +502,7 @@ static PyObject* ll_subscript(cpyrt::LowLevelView* self, PyObject* key) {
 //---------------------------------------------------------------------------
 static int ll_ass_sub(cpyrt::LowLevelView* self, PyObject* key,
                       PyObject* value) {
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
   Py_buffer src;
 
   if (view.readonly) {
@@ -513,7 +518,7 @@ static int ll_ass_sub(cpyrt::LowLevelView* self, PyObject* key,
   if (view.ndim == 0) {
     if (key == Py_Ellipsis ||
         (PyTuple_Check(key) && PyTuple_GET_SIZE(key) == 0)) {
-      return self->fConverter->ToMemory(value, self->get_buf()) ? 0 : -1;
+      return self->fConverter()->ToMemory(value, self->get_buf()) ? 0 : -1;
     } else {
       PyErr_SetString(PyExc_TypeError, "invalid indexing of 0-dim memory");
       return -1;
@@ -533,7 +538,7 @@ static int ll_ass_sub(cpyrt::LowLevelView* self, PyObject* key,
     void* ptr = ptr_from_index(self, index);
     if (ptr == nullptr)
       return -1;
-    return self->fConverter->ToMemory(value, ptr) ? 0 : -1;
+    return self->fConverter()->ToMemory(value, ptr) ? 0 : -1;
   }
 
   // one-dimensional: fast path
@@ -578,7 +583,7 @@ static int ll_ass_sub(cpyrt::LowLevelView* self, PyObject* key,
     void* ptr = ptr_from_tuple(self, key);
     if (ptr == nullptr)
       return -1;
-    return self->fElemCnv->ToMemory(value, ptr) ? 0 : -1;
+    return self->fElemCnv()->ToMemory(value, ptr) ? 0 : -1;
   }
 
   if (PySlice_Check(key) || is_multislice(key)) {
@@ -598,7 +603,7 @@ static int ll_getbuf(cpyrt::LowLevelView* self, Py_buffer* view, int flags) {
   // Simplified from memoryobject, as we're always dealing with C arrays.
 
   // start with full copy
-  *view = self->fBufInfo;
+  *view = self->fBufInfo();
 
   if (!(flags & PyBUF_FORMAT)) {
     /* NULL indicates that the buffer's data type has been cast to 'B'.
@@ -646,49 +651,22 @@ static PyObject* ll_iter(PyObject* self) {
 
   using namespace cppjit::cpyrt;
 
-  indexiterobject* ii = PyObject_GC_New(indexiterobject, &IndexIter_Type);
+  indexiterobject* ii = PyObject_GC_New(indexiterobject, IndexIter_Type);
   if (!ii)
     return nullptr;
 
   Py_INCREF(self);
-  ii->ii_container = self;
-  ii->ii_pos = 0;
-  ii->ii_len = ll_length((LowLevelView*)self);
+  ii->ii_container() = self;
+  ii->ii_pos() = 0;
+  ii->ii_len() = ll_length((LowLevelView*)self);
 
   PyObject_GC_Track(ii);
   return (PyObject*)ii;
 }
 
-//- mapping methods ---------------------------------------------------------
-static PyMappingMethods ll_as_mapping = {
-    (lenfunc)ll_length,        // mp_length
-    (binaryfunc)ll_subscript,  // mp_subscript
-    (objobjargproc)ll_ass_sub, // mp_ass_subscript
-};
-
-//- sequence methods --------------------------------------------------------
-static PySequenceMethods ll_as_sequence = {
-    (lenfunc)ll_length,    // sq_length
-    0,                     // sq_concat
-    0,                     // sq_repeat
-    (ssizeargfunc)ll_item, // sq_item
-    0,                     // sq_slice
-    0,                     // sq_ass_item
-    0,                     // sq_ass_slice
-    0,                     // sq_contains
-    0,                     // sq_inplace_concat
-    0,                     // sq_inplace_repeat
-};
-
-//- buffer methods ----------------------------------------------------------
-static PyBufferProcs ll_as_buffer = {
-    (getbufferproc)ll_getbuf, // bf_getbuffer
-    0,                        // bf_releasebuffer
-};
-
 //---------------------------------------------------------------------------
 static PyObject* ll_shape(cpyrt::LowLevelView* self) {
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
 
   PyObject* shape = PyTuple_New(view.ndim);
   if (!shape)
@@ -743,7 +721,7 @@ static PyObject* ll_reshape(cpyrt::LowLevelView* self, PyObject* shape) {
     return nullptr;
   }
 
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
   if (view.ndim < 1 || !view.shape || !view.strides) {
     PyErr_SetString(PyExc_TypeError,
                     "this low level view has no dimensions to set");
@@ -881,7 +859,7 @@ static PyObject* ll_array(cpyrt::LowLevelView* self, PyObject* args,
 //---------------------------------------------------------------------------
 static PyObject* ll_as_string(cpyrt::LowLevelView* self) {
   // Interpret memory as a null-terminated char string.
-  Py_buffer& view = self->fBufInfo;
+  Py_buffer& view = self->fBufInfo();
 
   if (strcmp(view.format, "b") != 0 || view.ndim != 1) {
     PyErr_Format(
@@ -921,57 +899,34 @@ static PyGetSetDef ll_getset[] = {
 namespace cppjit::cpyrt {
 
 //= cpyrt low level view type ============================================
-PyTypeObject LowLevelView_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.LowLevelView", // tp_name
-    sizeof(cpyrt::LowLevelView),                    // tp_basicsize
-    0,                                              // tp_itemsize
-    (destructor)ll_dealloc,                         // tp_dealloc
-    0,                                        // tp_vectorcall_offset / tp_print
-    0,                                        // tp_getattr
-    0,                                        // tp_setattr
-    0,                                        // itp_as_async / tp_compare
-    0,                                        // tp_repr
-    0,                                        // tp_as_number
-    &ll_as_sequence,                          // tp_as_sequence
-    &ll_as_mapping,                           // tp_as_mapping
-    0,                                        // tp_hash
-    0,                                        // tp_call
-    0,                                        // tp_str
-    0,                                        // tp_getattro
-    0,                                        // tp_setattro
-    &ll_as_buffer,                            // tp_as_buffer
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, // tp_flags
-    "memory view on C++ pointer",             // tp_doc
-    0,                                        // tp_traverse
-    0,                                        // tp_clear
-    0,                                        // tp_richcompare
-    0,                                        // tp_weaklistoffset
-    (getiterfunc)ll_iter,                     // tp_iter
-    0,                                        // tp_iternext
-    ll_methods,                               // tp_methods
-    0,                                        // tp_members
-    ll_getset,                                // tp_getset
-    0,                                        // tp_base
-    0,                                        // tp_dict
-    0,                                        // tp_descr_get
-    0,                                        // tp_descr_set
-    0,                                        // tp_dictoffset
-    0,                                        // tp_init
-    0,                                        // tp_alloc
-    (newfunc)ll_new,                          // tp_new
-    0,                                        // tp_free
-    0,                                        // tp_is_gc
-    0,                                        // tp_bases
-    0,                                        // tp_mro
-    0,                                        // tp_cache
-    0,                                        // tp_subclasses
-    0,                                        // tp_weaklist
-    0,                                        // tp_del
-    0,                                        // tp_version_tag
-    0,                                        // tp_finalize
-    0                                         // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+PyTypeObject* LowLevelView_Type = nullptr;
+
+static PyType_Slot ll_slots[] = {
+    {Py_tp_dealloc, (void*)ll_dealloc},
+    {Py_mp_length, (void*)ll_length},
+    {Py_mp_subscript, (void*)ll_subscript},
+    {Py_mp_ass_subscript, (void*)ll_ass_sub},
+    {Py_sq_length, (void*)ll_length},
+    {Py_sq_item, (void*)ll_item},
+    {Py_bf_getbuffer, (void*)ll_getbuf},
+    {Py_tp_doc, (void*)"memory view on C++ pointer"},
+    {Py_tp_iter, (void*)ll_iter},
+    {Py_tp_methods, (void*)ll_methods},
+    {Py_tp_getset, (void*)ll_getset},
+    {Py_tp_new, (void*)ll_new},
+    {0, nullptr}};
+
+static PyType_Spec ll_spec = {
+    "cppjit.LowLevelView", -(int)sizeof(LowLevelView::Data), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_IMMUTABLETYPE,
+    ll_slots};
+
+//----------------------------------------------------------------------------
+bool LowLevelView_InitType(PyObject* module) {
+  LowLevelView_Type =
+      Utility::CreateType(module, &ll_spec, nullptr, nullptr, "LowLevelView");
+  return LowLevelView_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt
 
@@ -1071,7 +1026,7 @@ template <> struct typecode_traits<std::complex<long>> {
 
 //---------------------------------------------------------------------------
 bool cpyrt::LowLevelView::resize(size_t sz) {
-  Py_buffer& bi = this->fBufInfo;
+  Py_buffer& bi = this->fBufInfo();
   if (bi.ndim == 1 && bi.shape) {
     bi.len = sz * bi.itemsize;
     bi.shape[0] = sz;
@@ -1093,11 +1048,11 @@ CreateLowLevelViewT(T* address, cpyrt::cdims_t shape,
   if (nx == UNKNOWN_SIZE)
     nx = fake_max(sizeof(T));
   PyObject* args = PyTuple_New(0);
-  LowLevelView* llp = (LowLevelView*)LowLevelView_Type.tp_new(
-      &LowLevelView_Type, args, nullptr);
+  LowLevelView* llp = (LowLevelView*)GetSlot<newfunc>(
+      LowLevelView_Type, Py_tp_new)(LowLevelView_Type, args, nullptr);
   Py_DECREF(args);
 
-  Py_buffer& view = llp->fBufInfo;
+  Py_buffer& view = llp->fBufInfo();
   view.buf = address;
   view.obj = nullptr;
   view.readonly = 0;
@@ -1116,12 +1071,12 @@ CreateLowLevelViewT(T* address, cpyrt::cdims_t shape,
       (intptr_t&)view.internal |= cpyrt::LowLevelView::kIsFixed;
   }
 
-  llp->fElemCnv = CreateConverter(name ? name : typecode_traits<T>::name);
+  llp->fElemCnv() = CreateConverter(name ? name : typecode_traits<T>::name);
   if (view.ndim == 1) {
     // simple 1-dim array of the declared type
     view.len = nx * sizeof(T);
     view.itemsize = (itemsize > 0 ? (size_t)itemsize : sizeof(T));
-    llp->fConverter = llp->fElemCnv;
+    llp->fConverter() = llp->fElemCnv();
   } else {
     // multi-dim array; sub-views are projected by using more LLViews
     const size_t elemsize = isfix ? sizeof(T) : sizeof(void*);
@@ -1134,7 +1089,7 @@ CreateLowLevelViewT(T* address, cpyrt::cdims_t shape,
     std::string tname{name ? name : typecode_traits<T>::name};
     tname.append("[]"); // make sure to ask for another array
     // TODO: although this will work, it means that "naive" loops are expensive
-    llp->fConverter = CreateConverter(tname, shape.sub());
+    llp->fConverter() = CreateConverter(tname, shape.sub());
   }
 
   set_strides(view, sizeof(T), isfix);
@@ -1157,7 +1112,7 @@ CreateLowLevelViewT(T** address, cpyrt::cdims_t shape,
 //---------------------------------------------------------------------------
 #define CPPJIT_RET_W_CREATOR(type, fname)                                      \
   PyObject* (*c)(type, cdims_t) = &fname;                                      \
-  ll->fCreator = (LowLevelView::Creator_t)c;                                   \
+  ll->fCreator() = (LowLevelView::Creator_t)c;                                 \
   return (PyObject*)ll
 
 #define CPPJIT_IMPL_VIEW_CREATOR(type)                                         \

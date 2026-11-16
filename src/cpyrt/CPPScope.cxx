@@ -5,6 +5,7 @@ using namespace cppjit;
 #include "CPPDataMember.h"
 #include "CPPEnum.h"
 #include "CPPFunction.h"
+#include "CPPInstance.h"
 #include "CPPOverload.h"
 #include "CPPScope.h"
 #include "CustomPyTypes.h"
@@ -24,8 +25,6 @@ using namespace cppjit;
 #include <vector>
 
 namespace cppjit::cpyrt {
-
-extern PyTypeObject CPPInstance_Type;
 
 //- helpers ------------------------------------------------------------------
 static inline PyObject*
@@ -68,47 +67,53 @@ add_template(PyObject* pyclass, const std::string& name,
 }
 
 //= cpyrt type proxy construction/destruction =============================
-static PyObject* meta_alloc(PyTypeObject* meta, Py_ssize_t nitems) {
-  // pure memory allocation; object initialization is in pt_new
-  return PyType_Type.tp_alloc(meta, nitems);
+static void meta_dealloc(CPPScope* scope) {
+  if (scope->fFlags() & CPPScope::kIsNamespace) {
+    if (scope->fImp().fUsing) {
+      for (auto pyobj : *scope->fImp().fUsing)
+        Py_DECREF(pyobj);
+      delete scope->fImp().fUsing;
+      scope->fImp().fUsing = nullptr;
+    }
+  } else if (!(scope->fFlags() & CPPScope::kIsPython)) {
+    delete scope->fImp().fCppObjects;
+    scope->fImp().fCppObjects = nullptr;
+  }
+  delete scope->fOperators();
+  free(scope->fModuleName());
+
+  // a heap type releases the reference its instances hold on it
+  PyTypeObject* meta = Py_TYPE((PyObject*)scope);
+  GetSlot<destructor>(&PyType_Type, Py_tp_dealloc)((PyObject*)scope);
+  Py_DECREF(meta);
 }
 
 //----------------------------------------------------------------------------
-static void meta_dealloc(CPPScope* scope) {
-  if (scope->fFlags & CPPScope::kIsNamespace) {
-    if (scope->fImp.fUsing) {
-      for (auto pyobj : *scope->fImp.fUsing)
-        Py_DECREF(pyobj);
-      delete scope->fImp.fUsing;
-      scope->fImp.fUsing = nullptr;
-    }
-  } else if (!(scope->fFlags & CPPScope::kIsPython)) {
-    delete scope->fImp.fCppObjects;
-    scope->fImp.fCppObjects = nullptr;
-  }
-  delete scope->fOperators;
-  free(scope->fModuleName);
-  return PyType_Type.tp_dealloc((PyObject*)scope);
+static int meta_traverse(PyObject* pyclass, visitproc visit, void* arg) {
+  Py_VISIT(Py_TYPE(pyclass));
+  return GetSlot<traverseproc>(&PyType_Type, Py_tp_traverse)(pyclass, visit,
+                                                             arg);
 }
 
 //-----------------------------------------------------------------------------
 static PyObject* meta_getcppname(CPPScope* scope, void*) {
-  if ((void*)scope == (void*)&CPPInstance_Type)
+  if ((void*)scope == (void*)CPPInstance_Type)
     return PyUnicode_FromString("CPPInstance_Type");
   return PyUnicode_FromString(
-      interop::GetScopedFinalName(scope->fCppType).c_str());
+      interop::GetScopedFinalName(scope->fCppType()).c_str());
 }
 
 //-----------------------------------------------------------------------------
 static PyObject* meta_getmodule(CPPScope* scope, void*) {
-  if ((void*)scope == (void*)&CPPInstance_Type)
+  if ((void*)scope == (void*)CPPInstance_Type)
     return PyUnicode_FromString("cppjit.gbl");
 
-  if (scope->fModuleName)
-    return PyUnicode_FromString(scope->fModuleName);
+  if (scope->fModuleName())
+    return PyUnicode_FromString(scope->fModuleName());
 
   // get C++ representation of outer scope
-  interop::TCppScope_t parent_scope = interop::GetParentScope(scope->fCppType);
+  interop::TCppScope_t parent_scope =
+      interop::GetParentScope(scope->fCppType());
   if (parent_scope == interop::GetGlobalScope())
     return PyUnicode_FromString(const_cast<char*>("cppjit.gbl"));
 
@@ -142,7 +147,7 @@ static PyObject* meta_getmodule(CPPScope* scope, void*) {
 
 //-----------------------------------------------------------------------------
 static int meta_setmodule(CPPScope* scope, PyObject* value, void*) {
-  if ((void*)scope == (void*)&CPPInstance_Type) {
+  if ((void*)scope == (void*)CPPInstance_Type) {
     PyErr_SetString(PyExc_AttributeError,
                     "attribute \'__module__\' of 'cppjit.CPPScope\' objects is "
                     "not writable");
@@ -153,10 +158,10 @@ static int meta_setmodule(CPPScope* scope, PyObject* value, void*) {
   if (!value)
     return -1;
 
-  free(scope->fModuleName);
+  free(scope->fModuleName());
   Py_ssize_t sz = PyUnicode_GET_LENGTH(value);
-  scope->fModuleName = (char*)malloc(sz + 1);
-  memcpy(scope->fModuleName, newname, sz + 1);
+  scope->fModuleName() = (char*)malloc(sz + 1);
+  memcpy(scope->fModuleName(), newname, sz + 1);
 
   return 0;
 }
@@ -165,24 +170,24 @@ static int meta_setmodule(CPPScope* scope, PyObject* value, void*) {
 static PyObject* meta_repr(CPPScope* scope) {
   // Specialized b/c type_repr expects __module__ to live in the dictionary,
   // whereas it is a property (to save memory).
-  if ((void*)scope == (void*)&CPPInstance_Type)
+  if ((void*)scope == (void*)CPPInstance_Type)
     return PyUnicode_FromFormat(
         const_cast<char*>("<class cppjit.CPPInstance at %p>"), scope);
 
-  if (scope->fFlags & (CPPScope::kIsMeta | CPPScope::kIsPython)) {
+  if (scope->fFlags() & (CPPScope::kIsMeta | CPPScope::kIsPython)) {
     // either meta type or Python-side derived class: use default type printing
-    return PyType_Type.tp_repr((PyObject*)scope);
+    return GetSlot<reprfunc>(&PyType_Type, Py_tp_repr)((PyObject*)scope);
   }
 
   // skip in case some Python-side derived meta class
-  if (!CPPScope_Check(scope) || !scope->fCppType)
-    return PyType_Type.tp_repr((PyObject*)scope);
+  if (!CPPScope_Check(scope) || !scope->fCppType())
+    return GetSlot<reprfunc>(&PyType_Type, Py_tp_repr)((PyObject*)scope);
 
   // printing of C++ classes
   PyObject* modname = meta_getmodule(scope, nullptr);
-  std::string clName = interop::GetFinalName(scope->fCppType);
+  std::string clName = interop::GetFinalName(scope->fCppType());
   const char* kind =
-      (scope->fFlags & CPPScope::kIsNamespace) ? "namespace" : "class";
+      (scope->fFlags() & CPPScope::kIsNamespace) ? "namespace" : "class";
 
   PyObject* repr =
       PyUnicode_FromFormat("<%s %s.%s at %p>", kind, PyUnicode_AsUTF8(modname),
@@ -194,40 +199,33 @@ static PyObject* meta_repr(CPPScope* scope) {
 
 //= cpyrt type metaclass behavior =========================================
 static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
-  // Called when CPPScope acts as a metaclass; since type_new always resets
-  // tp_alloc, and since it does not call tp_init on types, the metaclass is
-  // being fixed up here, and the class is initialized here as well.
+  // Called when CPPScope acts as a metaclass; type_new does not call tp_init
+  // on types, so the class is initialized here.
 
-  // fixup of metaclass (left permanent, and in principle only called once b/c
-  // cppjit caches python classes)
-  subtype->tp_alloc = (allocfunc)meta_alloc;
-  subtype->tp_dealloc = (destructor)meta_dealloc;
-
-  // creation of the python-side class; extend the size if this is a smart ptr
+  // check for smart pointers, whose classes carry the underlying type
   //
   // A namespace can never be a smart pointer, so skip the check for namespaces.
   interop::TCppScope_t raw;
   interop::TCppMethod_t deref;
   if (CPPScope_CheckExact(subtype) &&
-      !interop::IsNamespace(((CPPScope*)subtype)->fCppType)) {
-    if (interop::GetSmartPtrInfo(((CPPScope*)subtype)->fCppType, &raw, &deref))
-      subtype->tp_basicsize = sizeof(CPPSmartClass);
-  }
+      !interop::IsNamespace(((CPPScope*)subtype)->fCppType()))
+    interop::GetSmartPtrInfo(((CPPScope*)subtype)->fCppType(), &raw, &deref);
 
-  CPPScope* result = (CPPScope*)PyType_Type.tp_new(subtype, args, kwds);
+  CPPScope* result =
+      (CPPScope*)GetSlot<newfunc>(&PyType_Type, Py_tp_new)(subtype, args, kwds);
   if (!CPPScope_Check(result)) {
     // either failed or custom user-side metaclass that can't be handled here
     return nullptr;
   }
 
-  result->fFlags = CPPScope::kNone;
-  result->fOperators = nullptr;
-  result->fModuleName = nullptr;
+  result->fFlags() = CPPScope::kNone;
+  result->fOperators() = nullptr;
+  result->fModuleName() = nullptr;
 
   if (raw && deref) {
-    result->fFlags |= CPPScope::kIsSmart;
-    ((CPPSmartClass*)result)->fUnderlyingType = raw;
-    ((CPPSmartClass*)result)->fDereferencer = deref;
+    result->fFlags() |= CPPScope::kIsSmart;
+    ((CPPSmartClass*)result)->fUnderlyingType() = raw;
+    ((CPPSmartClass*)result)->fDereferencer() = deref;
   }
 
   // initialization of class (based on metatype)
@@ -235,14 +233,14 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
                                            std::string::npos /* convention */) {
     // there has been a user meta class override in a derived class, so do
     // the consistent thing, thus allowing user control over naming
-    result->fCppType =
+    result->fCppType() =
         interop::GetScope(PyUnicode_AsUTF8(PyTuple_GET_ITEM(args, 0)));
   } else {
     // coming here from cppjit or from sub-classing in python; take the
     // C++ type from the meta class to make sure that the latter category
     // has fCppType properly set (it inherits the meta class, but has an
     // otherwise unknown (or wrong) C++ type)
-    result->fCppType = ((CPPScope*)subtype)->fCppType;
+    result->fCppType() = ((CPPScope*)subtype)->fCppType();
 
     // the following is not robust, but by design, C++ classes get their
     // dictionaries filled after creation (chicken & egg problem as they
@@ -252,10 +250,10 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
     if (3 <= PyTuple_GET_SIZE(args)) {
       PyObject* dct = PyTuple_GET_ITEM(args, 2);
       Py_ssize_t sz = PyDict_Size(dct);
-      if (0 < sz && !interop::IsNamespace(result->fCppType)) {
-        result->fFlags |= CPPScope::kIsPython;
+      if (0 < sz && !interop::IsNamespace(result->fCppType())) {
+        result->fFlags() |= CPPScope::kIsPython;
         if (1 < PyTuple_GET_SIZE(PyTuple_GET_ITEM(args, 1)))
-          result->fFlags |= CPPScope::kIsMultiCross;
+          result->fFlags() |= CPPScope::kIsMultiCross;
         std::ostringstream errmsg;
         if (!InsertDispatcher(result, PyTuple_GET_ITEM(args, 1), dct, errmsg)) {
           PyErr_Format(PyExc_TypeError,
@@ -267,7 +265,7 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
           // shared_ptrs, so make it accessible (the __cpp_cross__ data member
           // also signals that this is a cross-inheritance class)
           PyObject* bname = PyUnicode_FromString(
-              interop::GetBaseName(result->fCppType, 0).c_str());
+              interop::GetBaseName(result->fCppType(), 0).c_str());
           if (!bname)
             PyErr_Clear();
           else {
@@ -284,30 +282,30 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
 
   // if the user messed with the metaclass, then we may not have a C++ type,
   // simply return here before more damage gets done
-  if (!result->fCppType)
+  if (!result->fCppType())
     return (PyObject*)result;
 
   // maps for using namespaces and tracking objects
-  if (!interop::IsNamespace(result->fCppType)) {
+  if (!interop::IsNamespace(result->fCppType())) {
     static interop::TCppScope_t exc_type =
         interop::GetScope("exception", interop::GetScope("std"));
-    if (interop::IsSubclass(result->fCppType, exc_type))
-      result->fFlags |= CPPScope::kIsException;
-    if (!(result->fFlags & CPPScope::kIsPython))
-      result->fImp.fCppObjects = new CppToPyMap_t;
+    if (interop::IsSubclass(result->fCppType(), exc_type))
+      result->fFlags() |= CPPScope::kIsException;
+    if (!(result->fFlags() & CPPScope::kIsPython))
+      result->fImp().fCppObjects = new CppToPyMap_t;
     else {
       // special case: the C++ objects should be stored with the associated C++,
       // not Python, type
-      CPPClass* kls = (CPPClass*)GetScopeProxy(result->fCppType);
+      CPPClass* kls = (CPPClass*)GetScopeProxy(result->fCppType());
       if (kls) {
-        result->fImp.fCppObjects = kls->fImp.fCppObjects;
+        result->fImp().fCppObjects = kls->fImp().fCppObjects;
         Py_DECREF(kls);
       } else
-        result->fImp.fCppObjects = nullptr;
+        result->fImp().fCppObjects = nullptr;
     }
   } else {
-    result->fImp.fUsing = nullptr;
-    result->fFlags |= CPPScope::kIsNamespace;
+    result->fImp().fUsing = nullptr;
+    result->fFlags() |= CPPScope::kIsNamespace;
   }
 
   if (PyErr_Occurred()) {
@@ -322,13 +320,18 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
 static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
   // normal type-based lookup
   PyObject* attr = PyType_GetAttro(pyclass, pyname);
-  if (pyclass == (PyObject*)&CPPInstance_Type)
+  if (pyclass == (PyObject*)CPPInstance_Type)
+    return attr;
+
+  // no lazy lookups while the class dictionary is being built
+  if (CPPScope_Check(pyclass) &&
+      (((CPPScope*)pyclass)->fFlags() & CPPScope::kIsBuilding))
     return attr;
 
   PyObject* possibly_shadowed = nullptr;
   if (attr) {
     if (CPPScope_Check(attr) && CPPScope_Check(pyclass) &&
-        !(((CPPScope*)pyclass)->fFlags & CPPScope::kIsNamespace)) {
+        !(((CPPScope*)pyclass)->fFlags() & CPPScope::kIsNamespace)) {
       // TODO: the goal here is to prevent typedefs that are shadowed in
       // subclasses to be found as from the base class. The better approach
       // would be to find all typedefs at class creation and insert placeholders
@@ -347,7 +350,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
       }
       PyErr_Clear();
     } else if (CPPScope_Check(attr) && CPPScope_Check(pyclass) &&
-               ((CPPScope*)attr)->fFlags & CPPScope::kIsException) {
+               ((CPPScope*)attr)->fFlags() & CPPScope::kIsException) {
       return CreateExcScopeProxy(attr, pyname, pyclass);
     } else
       return attr;
@@ -368,7 +371,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
   attr = CreateScopeProxy(name, pyclass);
 
   if (CPPScope_Check(attr) &&
-      (((CPPScope*)attr)->fFlags & CPPScope::kIsException)) {
+      (((CPPScope*)attr)->fFlags() & CPPScope::kIsException)) {
     // Instead of the CPPScope, return a fresh exception class derived from
     // CPPExcInstance.
     return CreateExcScopeProxy(attr, pyname, pyclass);
@@ -378,11 +381,11 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
   CPPScope* klass = ((CPPScope*)pyclass);
   if (!attr) {
     Utility::FetchError(errors);
-    interop::TCppScope_t scope = klass->fCppType;
+    interop::TCppScope_t scope = klass->fCppType();
 
     // namespaces may have seen updates in their list of global functions, which
     // are available as "methods" even though they're not really that
-    if ((klass->fFlags & CPPScope::kIsNamespace) ||
+    if ((klass->fFlags() & CPPScope::kIsNamespace) ||
         scope == interop::GetGlobalScope()) {
       // tickle lazy lookup of functions
       const std::vector<interop::TCppMethod_t> methods =
@@ -420,8 +423,8 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
               interop::GetScopeFromType(interop::ResolveType(resolved_type));
           if (tcl) {
             typedefpointertoclassobject* tpc = PyObject_New(
-                typedefpointertoclassobject, &TypedefPointerToClass_Type);
-            tpc->fCppType = tcl;
+                typedefpointertoclassobject, TypedefPointerToClass_Type);
+            tpc->fCppType() = tcl;
             attr = (PyObject*)tpc;
           }
         }
@@ -474,24 +477,24 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
     }
   }
 
-  if (!attr && (klass->fFlags & CPPScope::kIsNamespace)) {
+  if (!attr && (klass->fFlags() & CPPScope::kIsNamespace)) {
     // refresh using list as necessary
     const std::vector<interop::TCppScope_t>& uv =
-        interop::GetUsingNamespaces(klass->fCppType);
-    if (!klass->fImp.fUsing || uv.size() != klass->fImp.fUsing->size()) {
-      if (klass->fImp.fUsing) {
-        for (auto pyref : *klass->fImp.fUsing)
+        interop::GetUsingNamespaces(klass->fCppType());
+    if (!klass->fImp().fUsing || uv.size() != klass->fImp().fUsing->size()) {
+      if (klass->fImp().fUsing) {
+        for (auto pyref : *klass->fImp().fUsing)
           Py_DECREF(pyref);
-        klass->fImp.fUsing->clear();
+        klass->fImp().fUsing->clear();
       } else
-        klass->fImp.fUsing = new std::vector<PyObject*>;
+        klass->fImp().fUsing = new std::vector<PyObject*>;
 
       // reload and reset weak refs
       for (auto uid : uv) {
         std::string uname = interop::GetScopedFinalName(uid);
         PyObject* pyuscope = CreateScopeProxy(uname);
         if (pyuscope) {
-          klass->fImp.fUsing->push_back(PyWeakref_NewRef(pyuscope, nullptr));
+          klass->fImp().fUsing->push_back(PyWeakref_NewRef(pyuscope, nullptr));
           // the namespace may not otherwise be held, so tie the lifetimes
           PyObject* llname =
               PyUnicode_FromString(("__lifeline_" + uname).c_str());
@@ -506,7 +509,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
 
     // try all outstanding using namespaces in turn to find the attribute (will
     // cache locally later; TODO: doing so may cause pathological cases)
-    for (auto pyref : *klass->fImp.fUsing) {
+    for (auto pyref : *klass->fImp().fUsing) {
       PyObject* pyuscope = cpyrt_GetWeakRef(pyref);
       if (pyuscope) {
         attr = PyObject_GetAttr(pyuscope, pyname);
@@ -565,10 +568,10 @@ static int meta_setattro(PyObject* pyclass, PyObject* pyname, PyObject* pyval) {
   // the creation for for such data as necessary. The many checks to narrow down
   // the specific case are needed to prevent unnecessary lookups and recursion.
   // skip if the given pyval is a descriptor already, or an unassignable class
-  if (((CPPScope*)pyclass)->fFlags & CPPScope::kIsNamespace &&
+  if (((CPPScope*)pyclass)->fFlags() & CPPScope::kIsNamespace &&
       !cpyrt::CPPDataMember_Check(pyval) && !cpyrt::CPPScope_Check(pyval)) {
     std::string name = PyUnicode_AsUTF8(pyname);
-    if (interop::GetNamed(name, ((CPPScope*)pyclass)->fCppType)) {
+    if (interop::GetNamed(name, ((CPPScope*)pyclass)->fCppType())) {
       PyObject* attr = meta_getattro(pyclass, pyname); // triggers creation
       if (!attr)
         PyErr_Clear();
@@ -591,7 +594,7 @@ static PyObject* meta_reflex(CPPScope* klass, PyObject* args) {
 
   switch (request) {
   case interop::Reflex::IS_NAMESPACE:
-    if (klass->fFlags & CPPScope::kIsNamespace)
+    if (klass->fFlags() & CPPScope::kIsNamespace)
       Py_RETURN_TRUE;
     Py_RETURN_FALSE;
     break;
@@ -599,8 +602,8 @@ static PyObject* meta_reflex(CPPScope* klass, PyObject* args) {
     // this is not the strict C++ definition of aggregates, but is closer to
     // what is needed for Numba and C calling conventions (TODO: probably have
     // to check for all public data types, too, and maybe for no padding?)
-    if (interop::IsAggregate(klass->fCppType) ||
-        !interop::HasVirtualDestructor(klass->fCppType))
+    if (interop::IsAggregate(klass->fCppType()) ||
+        !interop::HasVirtualDestructor(klass->fCppType()))
       Py_RETURN_TRUE;
     Py_RETURN_FALSE;
     break;
@@ -622,7 +625,7 @@ static PyObject* meta_dir(CPPScope* klass) {
   // taken for functions, which need not be unique (overloading).
   using namespace cppjit::interop;
 
-  if ((void*)klass == (void*)&CPPInstance_Type)
+  if ((void*)klass == (void*)CPPInstance_Type)
     return PyList_New(0);
 
   if (!cpyrt::CPPScope_Check((PyObject*)klass)) {
@@ -631,11 +634,11 @@ static PyObject* meta_dir(CPPScope* klass) {
   }
 
   PyObject* dirlist = _generic_dir((PyObject*)klass);
-  if (!(klass->fFlags & CPPScope::kIsNamespace))
+  if (!(klass->fFlags() & CPPScope::kIsNamespace))
     return dirlist;
 
   std::set<std::string> cppnames;
-  interop::GetAllCppNames(klass->fCppType, cppnames);
+  interop::GetAllCppNames(klass->fCppType(), cppnames);
 
   // cleanup names
   std::set<std::string> dir_cppnames;
@@ -676,57 +679,75 @@ static PyGetSetDef meta_getset[] = {
      nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
+//----------------------------------------------------------------------------
+static PyObject* meta_new(PyObject*, PyObject* args, PyObject* kwds) {
+  // CPPScope.__new__(metatype, name, bases, dict); see CPPScope_InstallNew
+  Py_ssize_t nargs = PyTuple_Size(args);
+  if (nargs < 1 || !PyType_Check(PyTuple_GetItem(args, 0))) {
+    PyErr_SetString(PyExc_TypeError,
+                    "CPPScope.__new__(X): X is not a type object");
+    return nullptr;
+  }
+
+  PyTypeObject* subtype = (PyTypeObject*)PyTuple_GetItem(args, 0);
+  if (!PyType_IsSubtype(subtype, CPPScope_Type)) {
+    PyErr_SetString(PyExc_TypeError,
+                    "CPPScope.__new__(X): X is not a subtype of CPPScope");
+    return nullptr;
+  }
+
+  PyObject* type_args = PyTuple_GetSlice(args, 1, nargs);
+  if (!type_args)
+    return nullptr;
+  PyObject* result = pt_new(subtype, type_args, kwds);
+  Py_DECREF(type_args);
+  return result;
+}
+
+static PyMethodDef meta_new_def = {
+    "__new__", (PyCFunction)(void (*)(void))meta_new,
+    METH_VARARGS | METH_KEYWORDS, "Create a new C++ proxy class."};
+
 //= cpyrt object proxy type type ==========================================
-PyTypeObject CPPScope_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type, 0) "cppjit.CPPScope", // tp_name
-    sizeof(cpyrt::CPPScope),                                  // tp_basicsize
-    0,                                                        // tp_itemsize
-    0,                                                        // tp_dealloc
-    0,                           // tp_vectorcall_offset / tp_print
-    0,                           // tp_getattr
-    0,                           // tp_setattr
-    0,                           // tp_as_async / tp_compare
-    (reprfunc)meta_repr,         // tp_repr
-    0,                           // tp_as_number
-    0,                           // tp_as_sequence
-    0,                           // tp_as_mapping
-    0,                           // tp_hash
-    0,                           // tp_call
-    0,                           // tp_str
-    (getattrofunc)meta_getattro, // tp_getattro
-    (setattrofunc)meta_setattro, // tp_setattro
-    0,                           // tp_as_buffer
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE |
-        Py_TPFLAGS_TYPE_SUBCLASS, // tp_flags
-    "cpyrt metatype (internal)",  // tp_doc
-    0,                            // tp_traverse
-    0,                            // tp_clear
-    0,                            // tp_richcompare
-    0,                            // tp_weaklistoffset
-    0,                            // tp_iter
-    0,                            // tp_iternext
-    meta_methods,                 // tp_methods
-    0,                            // tp_members
-    meta_getset,                  // tp_getset
-    &PyType_Type,                 // tp_base
-    0,                            // tp_dict
-    0,                            // tp_descr_get
-    0,                            // tp_descr_set
-    0,                            // tp_dictoffset
-    0,                            // tp_init
-    0,                            // tp_alloc
-    (newfunc)pt_new,              // tp_new
-    0,                            // tp_free
-    0,                            // tp_is_gc
-    0,                            // tp_bases
-    0,                            // tp_mro
-    0,                            // tp_cache
-    0,                            // tp_subclasses
-    0,                            // tp_weaklist
-    0,                            // tp_del
-    0,                            // tp_version_tag
-    0,                            // tp_finalize
-    0                             // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+PyTypeObject* CPPScope_Type = nullptr;
+
+static PyType_Slot meta_slots[] = {
+    {Py_tp_dealloc, (void*)meta_dealloc},
+    {Py_tp_traverse, (void*)meta_traverse},
+    {Py_tp_repr, (void*)meta_repr},
+    {Py_tp_getattro, (void*)meta_getattro},
+    {Py_tp_setattro, (void*)meta_setattro},
+    {Py_tp_doc, (void*)"cpyrt metatype (internal)"},
+    {Py_tp_methods, (void*)meta_methods},
+    {Py_tp_getset, (void*)meta_getset},
+    {0, nullptr}};
+
+static PyType_Spec meta_spec = {
+    "cppjit.CPPScope", -(int)sizeof(CPPScope::Data), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC, meta_slots};
+
+//----------------------------------------------------------------------------
+bool CPPScope_InitType(PyObject* module) {
+  // The metaclass of all C++ proxy classes, deriving from 'type'. It is
+  // created without a tp_new, as PyType_FromMetaclass rejects metaclasses
+  // with a custom one, which is needed for the instance proxy type that has
+  // CPPScope as its metaclass; see CPPScope_InstallNew.
+  CPPScope_Type = Utility::CreateType(module, &meta_spec, &PyType_Type, nullptr,
+                                      "CPPScope");
+  return CPPScope_Type != nullptr;
+}
+
+//----------------------------------------------------------------------------
+bool CPPScope_InstallNew() {
+  // Install the class creation hook as __new__, which sets tp_new of CPPScope
+  // and of all its subtypes.
+  PyObject* pynew = PyCFunction_New(&meta_new_def, nullptr);
+  if (!pynew)
+    return false;
+  int result =
+      PyType_SetAttro((PyObject*)CPPScope_Type, PyStrings::gNew, pynew);
+  Py_DECREF(pynew);
+  return result == 0;
+}
 
 } // namespace cppjit::cpyrt

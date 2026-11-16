@@ -44,6 +44,11 @@ public:
 
 typedef std::shared_ptr<TemplateInfo> TP_TInfo_t;
 
+//- template proxy type -------------------------------------------------------
+extern PyTypeObject* TemplateProxy_Type;
+
+// A TemplateProxy pointer is the Python object itself; its data is kept in the
+// type data block of TemplateProxy_Type, see TypeDataOffset.
 class TemplateProxy {
 private:
   friend TemplateProxy* TemplateProxy_New(const std::string& cppname,
@@ -52,12 +57,23 @@ private:
   void Set(const std::string& cppname, const std::string& pyname,
            PyObject* pyclass);
 
-public: // public, as the python C-API works with C structs
-  PyObject_HEAD PyObject* fSelf; // must be first (same layout as CPPOverload)
-  PyObject* fTemplateArgs;
-  PyObject* fWeakrefList;
-  vectorcallfunc fVectorCall;
-  TP_TInfo_t fTI;
+public:
+  struct Data {
+    PyObject* fSelf;
+    PyObject* fTemplateArgs;
+    PyObject* fWeakrefList;
+    vectorcallfunc fVectorCall;
+    TP_TInfo_t fTI;
+  };
+
+  static Data* GetData(const TemplateProxy* self) {
+    return (Data*)sDataOffset.Get(self, TemplateProxy_Type);
+  }
+
+  PyObject*& fSelf() const { return GetData(this)->fSelf; }
+  PyObject*& fTemplateArgs() const { return GetData(this)->fTemplateArgs; }
+  vectorcallfunc& fVectorCall() const { return GetData(this)->fVectorCall; }
+  TP_TInfo_t& fTI() const { return GetData(this)->fTI; }
 
 public:
   void MergeOverload(CPPOverload* mp);
@@ -69,18 +85,20 @@ public:
 
 private: // private, as the python C-API will handle creation
   TemplateProxy() = delete;
+  inline static TypeDataOffset sDataOffset;
 };
 
-//- template proxy type and type verification --------------------------------
-extern PyTypeObject TemplateProxy_Type;
-
+//- template proxy type verification ------------------------------------------
 template <typename T> inline bool TemplateProxy_Check(T* object) {
-  return object && PyObject_TypeCheck(object, &TemplateProxy_Type);
+  return object && PyObject_TypeCheck((PyObject*)object, TemplateProxy_Type);
 }
 
 template <typename T> inline bool TemplateProxy_CheckExact(T* object) {
-  return object && Py_TYPE(object) == &TemplateProxy_Type;
+  return object && Py_TYPE((PyObject*)object) == TemplateProxy_Type;
 }
+
+//- type initialization (at module load) --------------------------------------
+bool TemplateProxy_InitType(PyObject* module);
 
 //- creation -----------------------------------------------------------------
 inline TemplateProxy* TemplateProxy_New(const std::string& cppname,
@@ -90,8 +108,7 @@ inline TemplateProxy* TemplateProxy_New(const std::string& cppname,
   if (!CPPScope_Check(pyclass))
     return nullptr;
 
-  TemplateProxy* pytmpl = (TemplateProxy*)TemplateProxy_Type.tp_new(
-      &TemplateProxy_Type, nullptr, nullptr);
+  TemplateProxy* pytmpl = (TemplateProxy*)NewInstance(TemplateProxy_Type);
   pytmpl->Set(cppname, pyname, pyclass);
   return pytmpl;
 }

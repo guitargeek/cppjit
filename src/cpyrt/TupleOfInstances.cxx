@@ -1,48 +1,80 @@
-#include "Python.h"
-#include "cppjit_interop.h"
-
 // Bindings
+#include "cppjit_interop.h"
 #include "cpyrt.h"
 
 using namespace cppjit;
 #include "ProxyWrappers.h"
 #include "TupleOfInstances.h"
+#include "Utility.h"
+
+namespace cppjit::cpyrt {
+PyTypeObject* InstanceArrayIter_Type = nullptr;
+PyTypeObject* TupleOfInstances_Type = nullptr;
+} // namespace cppjit::cpyrt
 
 namespace {
 
-typedef struct {
-  PyObject_HEAD interop::TCppScope_t ia_klass;
-  void* ia_array_start;
-  Py_ssize_t ia_pos;
-  Py_ssize_t ia_len;
-  Py_ssize_t ia_stride;
-} ia_iterobject;
+// An ia_iterobject pointer is the Python object itself; its data is kept in the
+// type data block of InstanceArrayIter_Type, see TypeDataOffset.
+struct ia_iterobject {
+  struct Data {
+    interop::TCppScope_t ia_klass;
+    void* ia_array_start;
+    Py_ssize_t ia_pos;
+    Py_ssize_t ia_len;
+    Py_ssize_t ia_stride;
+  };
+
+  static Data* GetData(const ia_iterobject* self) {
+    return (Data*)sDataOffset.Get(self, cpyrt::InstanceArrayIter_Type);
+  }
+
+  interop::TCppScope_t& ia_klass() const { return GetData(this)->ia_klass; }
+  void*& ia_array_start() const { return GetData(this)->ia_array_start; }
+  Py_ssize_t& ia_pos() const { return GetData(this)->ia_pos; }
+  Py_ssize_t& ia_len() const { return GetData(this)->ia_len; }
+  Py_ssize_t& ia_stride() const { return GetData(this)->ia_stride; }
+
+  inline static cpyrt::TypeDataOffset sDataOffset;
+};
+
+static void ia_dealloc(ia_iterobject* ia) {
+  // a heap type releases the reference its instances hold on it
+  PyTypeObject* tp = Py_TYPE((PyObject*)ia);
+  PyObject_GC_UnTrack(ia);
+  PyObject_GC_Del(ia);
+  Py_DECREF(tp);
+}
 
 static PyObject* ia_iternext(ia_iterobject* ia) {
-  if (ia->ia_len != (Py_ssize_t)-1 && ia->ia_pos >= ia->ia_len) {
-    ia->ia_pos = 0; // debatable, but since the iterator is cached, this
-    return nullptr; //   allows for multiple conversions to e.g. a tuple
-  } else if (ia->ia_stride == 0 && ia->ia_pos != 0) {
+  if (ia->ia_len() != (Py_ssize_t)-1 && ia->ia_pos() >= ia->ia_len()) {
+    ia->ia_pos() = 0; // debatable, but since the iterator is cached, this
+    return nullptr;   //   allows for multiple conversions to e.g. a tuple
+  } else if (ia->ia_stride() == 0 && ia->ia_pos() != 0) {
     PyErr_SetString(PyExc_ReferenceError, "no stride available for indexing");
     return nullptr;
   }
   PyObject* result = cpyrt::BindCppObjectNoCast(
-      (char*)ia->ia_array_start + ia->ia_pos * ia->ia_stride, ia->ia_klass);
-  ia->ia_pos += 1;
+      (char*)ia->ia_array_start() + ia->ia_pos() * ia->ia_stride(),
+      ia->ia_klass());
+  ia->ia_pos() += 1;
   return result;
 }
 
-static int ia_traverse(ia_iterobject*, visitproc, void*) { return 0; }
+static int ia_traverse(ia_iterobject* ia, visitproc visit, void* arg) {
+  Py_VISIT(Py_TYPE((PyObject*)ia));
+  return 0;
+}
 
 static PyObject* ia_getsize(ia_iterobject* ia, void*) {
-  return PyLong_FromSsize_t(ia->ia_len);
+  return PyLong_FromSsize_t(ia->ia_len());
 }
 
 static int ia_setsize(ia_iterobject* ia, PyObject* pysize, void*) {
   Py_ssize_t size = PyLong_AsSsize_t(pysize);
   if (size == (Py_ssize_t)-1 && PyErr_Occurred())
     return -1;
-  ia->ia_len = size;
+  ia->ia_len() = size;
   return 0;
 }
 
@@ -51,7 +83,7 @@ static PyGetSetDef ia_getset[] = {
      "set size of array to which this iterator refers", nullptr},
     {nullptr, nullptr, nullptr, nullptr, nullptr}};
 
-static Py_ssize_t ia_length(ia_iterobject* ia) { return ia->ia_len; }
+static Py_ssize_t ia_length(ia_iterobject* ia) { return ia->ia_len(); }
 
 static PyObject* ia_subscript(ia_iterobject* ia, PyObject* pyidx) {
   // Subscripting the iterator allows direct access through indexing on arrays
@@ -61,76 +93,33 @@ static PyObject* ia_subscript(ia_iterobject* ia, PyObject* pyidx) {
   if (idx == (Py_ssize_t)-1 && PyErr_Occurred())
     return nullptr;
 
-  if (ia->ia_len != (Py_ssize_t)-1 && (idx < 0 || ia->ia_len <= idx)) {
+  if (ia->ia_len() != (Py_ssize_t)-1 && (idx < 0 || ia->ia_len() <= idx)) {
     PyErr_SetString(PyExc_IndexError, "index out of range");
     return nullptr;
   }
 
-  return cpyrt::BindCppObjectNoCast(
-      (char*)ia->ia_array_start + ia->ia_pos * ia->ia_stride, ia->ia_klass);
+  return cpyrt::BindCppObjectNoCast((char*)ia->ia_array_start() +
+                                        ia->ia_pos() * ia->ia_stride(),
+                                    ia->ia_klass());
 }
-
-static PyMappingMethods ia_as_mapping = {
-    (lenfunc)ia_length,       // mp_length
-    (binaryfunc)ia_subscript, // mp_subscript
-    (objobjargproc) nullptr,  // mp_ass_subscript
-};
 
 } // unnamed namespace
 
 namespace cppjit::cpyrt {
 
-PyTypeObject InstanceArrayIter_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.instancearrayiter", // tp_name
-    sizeof(ia_iterobject),                               // tp_basicsize
-    0,
-    (destructor)PyObject_GC_Del, // tp_dealloc
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    &ia_as_mapping, // tp_as_mapping
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC, // tp_flags
-    0,
-    (traverseproc)ia_traverse, // tp_traverse
-    0,
-    0,
-    0,
-    PyObject_SelfIter,         // tp_iter
-    (iternextfunc)ia_iternext, // tp_iternext
-    0,
-    0,
-    ia_getset, // tp_getset
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0, // tp_del
-    0, // tp_version_tag
-    0, // tp_finalize
-    0  // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+static PyType_Slot ia_slots[] = {{Py_tp_dealloc, (void*)ia_dealloc},
+                                 {Py_mp_length, (void*)ia_length},
+                                 {Py_mp_subscript, (void*)ia_subscript},
+                                 {Py_tp_traverse, (void*)ia_traverse},
+                                 {Py_tp_iter, (void*)PyObject_SelfIter},
+                                 {Py_tp_iternext, (void*)ia_iternext},
+                                 {Py_tp_getset, (void*)ia_getset},
+                                 {0, nullptr}};
+
+static PyType_Spec ia_spec = {
+    "cppjit.instancearrayiter", -(int)sizeof(ia_iterobject::Data), 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_IMMUTABLETYPE,
+    ia_slots};
 
 //= support for C-style arrays of objects ====================================
 PyObject* TupleOfInstances_New(interop::TCppObject_t address,
@@ -140,15 +129,15 @@ PyObject* TupleOfInstances_New(interop::TCppObject_t address,
       dims[0] == UNKNOWN_SIZE /* unknown shape or size */) {
     // no known length ... return an iterable object and let the user figure it
     // out
-    ia_iterobject* ia = PyObject_GC_New(ia_iterobject, &InstanceArrayIter_Type);
+    ia_iterobject* ia = PyObject_GC_New(ia_iterobject, InstanceArrayIter_Type);
     if (!ia)
       return nullptr;
 
-    ia->ia_klass = klass;
-    ia->ia_array_start = address.data;
-    ia->ia_pos = 0;
-    ia->ia_len = -1;
-    ia->ia_stride = interop::SizeOf(klass);
+    ia->ia_klass() = klass;
+    ia->ia_array_start() = address.data;
+    ia->ia_pos() = 0;
+    ia->ia_len() = -1;
+    ia->ia_stride() = interop::SizeOf(klass);
 
     PyObject_GC_Track(ia);
     return (PyObject*)ia;
@@ -197,7 +186,8 @@ PyObject* TupleOfInstances_New(interop::TCppObject_t address,
     PyObject* args = PyTuple_New(1);
     Py_INCREF(tup);
     PyTuple_SET_ITEM(args, 0, tup);
-    PyObject* arr = PyTuple_Type.tp_new(&TupleOfInstances_Type, args, nullptr);
+    PyObject* arr = GetSlot<newfunc>(&PyTuple_Type, Py_tp_new)(
+        TupleOfInstances_Type, args, nullptr);
 
     Py_DECREF(args);
     // tup ref eaten by SET_ITEM on args
@@ -210,56 +200,24 @@ PyObject* TupleOfInstances_New(interop::TCppObject_t address,
 }
 
 //= cpyrt custom tuple-like array type ====================================
-PyTypeObject TupleOfInstances_Type = {
-    PyVarObject_HEAD_INIT(&PyType_Type,
-                          0) "cppjit.InstancesArray", // tp_name
-    0,                                                // tp_basicsize
-    0,                                                // tp_itemsize
-    0,                                                // tp_dealloc
-    0,                                        // tp_vectorcall_offset / tp_print
-    0,                                        // tp_getattr
-    0,                                        // tp_setattr
-    0,                                        // tp_as_async / tp_compare
-    0,                                        // tp_repr
-    0,                                        // tp_as_number
-    0,                                        // tp_as_sequence
-    0,                                        // tp_as_mapping
-    0,                                        // tp_hash
-    0,                                        // tp_call
-    0,                                        // tp_str
-    0,                                        // tp_getattro
-    0,                                        // tp_setattro
-    0,                                        // tp_as_buffer
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, // tp_flags
-    "array of C++ instances",                 // tp_doc
-    0,                                        // tp_traverse
-    0,                                        // tp_clear
-    0,                                        // tp_richcompare
-    0,                                        // tp_weaklistoffset
-    0,                                        // tp_iter
-    0,                                        // tp_iternext
-    0,                                        // tp_methods
-    0,                                        // tp_members
-    0,                                        // tp_getset
-    &PyTuple_Type,                            // tp_base
-    0,                                        // tp_dict
-    0,                                        // tp_descr_get
-    0,                                        // tp_descr_set
-    0,                                        // tp_dictoffset
-    0,                                        // tp_init
-    0,                                        // tp_alloc
-    0,                                        // tp_new
-    0,                                        // tp_free
-    0,                                        // tp_is_gc
-    0,                                        // tp_bases
-    0,                                        // tp_mro
-    0,                                        // tp_cache
-    0,                                        // tp_subclasses
-    0,                                        // tp_weaklist
-    0,                                        // tp_del
-    0,                                        // tp_version_tag
-    0,                                        // tp_finalize
-    0                                         // tp_vectorcall
-    CPYRT_PYTYPE_TAIL};
+static PyType_Slot toi_slots[] = {{Py_tp_doc, (void*)"array of C++ instances"},
+                                  {0, nullptr}};
+
+// a subclass of tuple without data of its own (so not variable-sized itself)
+static PyType_Spec toi_spec = {"cppjit.InstancesArray", 0, 0,
+                               Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE |
+                                   Py_TPFLAGS_IMMUTABLETYPE,
+                               toi_slots};
+
+//----------------------------------------------------------------------------
+bool TupleOfInstances_InitTypes(PyObject* module) {
+  InstanceArrayIter_Type = Utility::CreateType(module, &ia_spec);
+  if (!InstanceArrayIter_Type)
+    return false;
+
+  TupleOfInstances_Type = Utility::CreateType(module, &toi_spec, &PyTuple_Type,
+                                              nullptr, "InstanceArray");
+  return TupleOfInstances_Type != nullptr;
+}
 
 } // namespace cppjit::cpyrt
