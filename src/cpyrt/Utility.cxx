@@ -5,6 +5,7 @@ using namespace cppjit;
 #include "CPPFunction.h"
 #include "CPPInstance.h"
 #include "CPPOverload.h"
+#include "CTypesInternals.h"
 #include "CustomPyTypes.h"
 #include "ProxyWrappers.h"
 #include "PyCallable.h"
@@ -194,7 +195,7 @@ bool cpyrt::Utility::AddToClass(PyObject* pyclass, const char* label,
   PyObject* method = CustomInstanceMethod_New(func, nullptr, pyclass);
   PyObject *pytype = 0, *pyvalue = 0, *pytrace = 0;
   PyErr_Fetch(&pytype, &pyvalue, &pytrace);
-  bool isOk = PyType_Type.tp_setattro(pyclass, name, method) == 0;
+  bool isOk = PyType_SetAttro(pyclass, name, method) == 0;
   PyErr_Restore(pytype, pyvalue, pytrace);
   Py_DECREF(method);
   Py_DECREF(name);
@@ -220,7 +221,7 @@ bool cpyrt::Utility::AddToClass(PyObject* pyclass, const char* label,
     return false;
 
   PyObject* pylabel = PyUnicode_InternFromString(const_cast<char*>(label));
-  bool isOk = PyType_Type.tp_setattro(pyclass, pylabel, pyfunc) == 0;
+  bool isOk = PyType_SetAttro(pyclass, pylabel, pyfunc) == 0;
   Py_DECREF(pylabel);
 
   Py_DECREF(pyfunc);
@@ -241,8 +242,7 @@ bool cpyrt::Utility::AddToClass(PyObject* pyclass, const char* label,
     Py_XDECREF((PyObject*)method);
     method = CPPOverload_New(label, pyfunc);
     PyObject* pylabel = PyUnicode_InternFromString(const_cast<char*>(label));
-    bool isOk =
-        PyType_Type.tp_setattro(pyclass, pylabel, (PyObject*)method) == 0;
+    bool isOk = PyType_SetAttro(pyclass, pylabel, (PyObject*)method) == 0;
     Py_DECREF(pylabel);
     Py_DECREF(method);
     return isOk;
@@ -1161,6 +1161,46 @@ bool cpyrt::Utility::InitProxy(PyObject* module, PyTypeObject* pytype,
 
   // declare success
   return true;
+}
+
+//----------------------------------------------------------------------------
+Py_ssize_t cpyrt::ObjectHeaderSize() {
+#ifdef Py_LIMITED_API
+  // PyObject is opaque; its size is that of the instances of 'object'
+  static Py_ssize_t size = [] {
+    PyObject* pysize =
+        PyObject_GetAttrString((PyObject*)&PyBaseObject_Type, "__basicsize__");
+    Py_ssize_t sz = pysize ? PyLong_AsSsize_t(pysize) : -1;
+    Py_XDECREF(pysize);
+    if (sz < 0) {
+      PyErr_Clear();
+      Py_FatalError("cppjit: can not determine the size of PyObject");
+    }
+    return sz;
+  }();
+  return size;
+#else
+  return (Py_ssize_t)sizeof(PyObject);
+#endif
+}
+
+//----------------------------------------------------------------------------
+std::string cpyrt::GetTypeName(PyTypeObject* type) {
+#ifdef Py_LIMITED_API
+  PyObject* pyname = PyType_GetName(type);
+  if (!pyname) {
+    PyErr_Clear();
+    return "<unknown>";
+  }
+  const char* cname = PyUnicode_AsUTF8AndSize(pyname, nullptr);
+  std::string name = cname ? cname : "<unknown>";
+  if (!cname)
+    PyErr_Clear();
+  Py_DECREF(pyname);
+  return name;
+#else
+  return type->tp_name;
+#endif
 }
 
 //----------------------------------------------------------------------------

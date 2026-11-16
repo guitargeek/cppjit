@@ -76,7 +76,7 @@ static PyObject* enum_repr(PyObject* self) {
   PyObject* obj_cppname = PyObject_GetAttr(self, PyStrings::gCppName);
   if (!obj_cppname)
     PyErr_Clear();
-  PyObject* obj_str = Py_TYPE(self)->tp_str(self);
+  PyObject* obj_str = PyObject_Str(self);
 
   PyObject* repr = nullptr;
   if (kls_cppname && obj_cppname && obj_str) {
@@ -149,7 +149,7 @@ static PyObject* enum_ctype(PyObject* cls, PyObject* args, PyObject* kwds) {
   if (!ct)
     return nullptr;
 
-  return PyType_Type.tp_call((PyObject*)ct, args, kwds);
+  return PyObject_Call((PyObject*)ct, args, kwds);
 }
 
 //- creation -----------------------------------------------------------------

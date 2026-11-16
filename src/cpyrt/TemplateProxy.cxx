@@ -289,7 +289,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
       }
 
       // add to class dictionary
-      PyType_Type.tp_setattro(fTI->fPyClass, pycachename, pyol);
+      PyType_SetAttro(fTI->fPyClass, pycachename, pyol);
     }
 
     // Case 3/4: pre-existing method that was either not found b/c the full
@@ -317,7 +317,7 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
 
     // Special Case if name was aliased (e.g. typedef in template instantiation)
     if (!exact && !bExactMatch) {
-      PyType_Type.tp_setattro(fTI->fPyClass, pyresname, pyol);
+      PyType_SetAttro(fTI->fPyClass, pyresname, pyol);
     }
 
     // cleanup
@@ -613,7 +613,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
     if (pytmpl->fSelf && pytmpl->fSelf != Py_None && !isNS)
       pymeth = PyObject_GetAttr(pytmpl->fSelf, pyfullname);
     else // by-passes custom scope getattr that searches into Cling
-      pymeth = PyType_Type.tp_getattro(pytmpl->fTI->fPyClass, pyfullname);
+      pymeth = PyType_GetAttro(pytmpl->fTI->fPyClass, pyfullname);
 
     // attempt call if found (this may fail if there are specializations)
     if (CPPOverload_Check(pymeth)) {

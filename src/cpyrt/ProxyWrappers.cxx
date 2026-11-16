@@ -46,10 +46,6 @@ static PyClassMap_t gPyClasses;
 
 namespace cppjit::cpyrt {
 
-typedef struct {
-  PyObject_HEAD PyObject* dict;
-} proxyobject;
-
 // helper for creating new C++ proxy python types
 static PyObject* CreateNewCppProxyClass(interop::TCppScope_t klass,
                                         PyObject* pybases) {
@@ -64,19 +60,31 @@ static PyObject* CreateNewCppProxyClass(interop::TCppScope_t klass,
 
   std::string name = interop::GetFinalName(klass);
 
-  // create meta-class, add a dummy __module__ to pre-empt the default setting
+  // The __module__ of the class is a property of CPPScope. A __module__ entry
+  // in the dict of the meta-class would shadow it, but type_new always sets
+  // one, so pre-empt the default setting by placing the property there.
+  static PyObject* sModuleProperty = [] {
+    PyObject* dct =
+        PyObject_GetAttr((PyObject*)&CPPScope_Type, PyStrings::gDict);
+    PyObject* prop = dct ? PyObject_GetItem(dct, PyStrings::gModule) : nullptr;
+    Py_XDECREF(dct);
+    return prop; // reference kept
+  }();
+  if (!sModuleProperty) {
+    Py_DECREF(pymetabases);
+    return nullptr;
+  }
+
+  // create meta-class
   PyObject* args = Py_BuildValue("sO{}", (name + "_meta").c_str(), pymetabases);
-  PyDict_SetItem(PyTuple_GET_ITEM(args, 2), PyStrings::gModule, Py_True);
+  PyDict_SetItem(PyTuple_GET_ITEM(args, 2), PyStrings::gModule,
+                 sModuleProperty);
   Py_DECREF(pymetabases);
 
   PyObject* pymeta = (PyObject*)CPPScopeMeta_New(klass, args);
   Py_DECREF(args);
   if (!pymeta)
     return nullptr;
-
-  // alright, and now we really badly want to get rid of the dummy ...
-  PyObject* dictproxy = PyObject_GetAttr(pymeta, PyStrings::gDict);
-  PyDict_DelItem(((proxyobject*)dictproxy)->dict, PyStrings::gModule);
 
   // create actual class
   args = Py_BuildValue("sO{}", name.c_str(), pybases);
@@ -97,7 +105,7 @@ static inline void AddPropertyToClass(PyObject* pyclass,
       const_cast<char*>(property->GetName().c_str()));
 
   // allow access at the instance level
-  PyType_Type.tp_setattro(pyclass, pname, (PyObject*)property);
+  PyType_SetAttro(pyclass, pname, (PyObject*)property);
   if (PyErr_Occurred()) {
     // CPPDataMember.tp_descr_set raises an error
     // when all of the following conditions are met
@@ -110,8 +118,7 @@ static inline void AddPropertyToClass(PyObject* pyclass,
 
   // allow access at the class level (always add after setting instance level)
   if (interop::IsStaticDatamember(data) || interop::IsEnumConstant(data))
-    PyType_Type.tp_setattro((PyObject*)Py_TYPE(pyclass), pname,
-                            (PyObject*)property);
+    PyType_SetAttro((PyObject*)Py_TYPE(pyclass), pname, (PyObject*)property);
 
   // cleanup
   Py_DECREF(pname);
@@ -122,7 +129,7 @@ static inline void AddScopeToParent(PyObject* parent, const std::string& name,
                                     PyObject* newscope) {
   PyObject* pyname = PyUnicode_InternFromString(name.c_str());
   if (CPPScope_Check(parent))
-    PyType_Type.tp_setattro(parent, pyname, newscope);
+    PyType_SetAttro(parent, pyname, newscope);
   else
     PyObject_SetAttr(parent, pyname, newscope);
   Py_DECREF(pyname);
@@ -157,7 +164,7 @@ static inline void sync_templates(PyObject* pyclass,
     TemplateProxy* pytmpl = TemplateProxy_New(mtCppName, mtName, pyclass);
     if (CPPOverload_Check(attr))
       pytmpl->MergeOverload((CPPOverload*)attr);
-    PyType_Type.tp_setattro(pyclass, pyname, (PyObject*)pytmpl);
+    PyType_SetAttro(pyclass, pyname, (PyObject*)pytmpl);
     Py_DECREF(pytmpl);
   }
   Py_XDECREF(attr);
@@ -406,7 +413,7 @@ static int BuildScopeProxyDict(interop::TCppScope_t scope, PyObject* pyclass,
       CPPOverload* method = CPPOverload_New(imd->first, imd->second);
       PyObject* pymname = PyUnicode_InternFromString(
           const_cast<char*>(method->GetName().c_str()));
-      PyType_Type.tp_setattro(pyclass, pymname, (PyObject*)method);
+      PyType_SetAttro(pyclass, pymname, (PyObject*)method);
       Py_DECREF(pymname);
       Py_DECREF(method);
     }
@@ -874,7 +881,7 @@ PyObject* cpyrt::CreateExcScopeProxy(PyObject* pyscope, PyObject* pyname,
   Py_DECREF(pybases);
 
   // cache the result for future lookups and return
-  PyType_Type.tp_setattro(parent, pyname, exc_pyscope);
+  PyType_SetAttro(parent, pyname, exc_pyscope);
   return exc_pyscope;
 }
 

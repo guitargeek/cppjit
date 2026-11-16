@@ -36,13 +36,12 @@ add_template(PyObject* pyclass, const std::string& name,
 
   const std::string& ncl = TypeManip::clean_type(name);
   PyObject* pyncl = PyUnicode_FromString(ncl.c_str());
-  TemplateProxy* pytmpl =
-      (TemplateProxy*)PyType_Type.tp_getattro(pyclass, pyncl);
+  TemplateProxy* pytmpl = (TemplateProxy*)PyType_GetAttro(pyclass, pyncl);
   if (!pytmpl) {
     PyErr_Clear();
     pytmpl = TemplateProxy_New(ncl, ncl, pyclass);
     // cache the template on its clean name
-    PyType_Type.tp_setattro(pyclass, pyncl, (PyObject*)pytmpl);
+    PyType_SetAttro(pyclass, pyncl, (PyObject*)pytmpl);
     Py_DECREF(pyncl);
   } else if (!TemplateProxy_CheckExact((PyObject*)pytmpl)) {
     Py_DECREF(pytmpl);
@@ -232,8 +231,8 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
   }
 
   // initialization of class (based on metatype)
-  if (!CPPScope_CheckExact(subtype) ||
-      !strstr(subtype->tp_name, "_meta") /* convention */) {
+  if (!CPPScope_CheckExact(subtype) || GetTypeName(subtype).find("_meta") ==
+                                           std::string::npos /* convention */) {
     // there has been a user meta class override in a derived class, so do
     // the consistent thing, thus allowing user control over naming
     result->fCppType =
@@ -322,7 +321,7 @@ static PyObject* pt_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
 //----------------------------------------------------------------------------
 static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
   // normal type-based lookup
-  PyObject* attr = PyType_Type.tp_getattro(pyclass, pyname);
+  PyObject* attr = PyType_GetAttro(pyclass, pyname);
   if (pyclass == (PyObject*)&CPPInstance_Type)
     return attr;
 
@@ -460,15 +459,15 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
     if (attr) {
       // cache the result
       if (CPPDataMember_Check(attr)) {
-        PyType_Type.tp_setattro((PyObject*)Py_TYPE(pyclass), pyname, attr);
+        PyType_SetAttro((PyObject*)Py_TYPE(pyclass), pyname, attr);
 
         Py_DECREF(attr);
         // The call below goes through "dm_get"
-        attr = PyType_Type.tp_getattro(pyclass, pyname);
+        attr = PyType_GetAttro(pyclass, pyname);
         if (!attr && PyErr_Occurred())
           Utility::FetchError(errors);
       } else
-        PyType_Type.tp_setattro(pyclass, pyname, attr);
+        PyType_SetAttro(pyclass, pyname, attr);
 
     } else {
       Utility::FetchError(errors);
@@ -496,7 +495,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
           // the namespace may not otherwise be held, so tie the lifetimes
           PyObject* llname =
               PyUnicode_FromString(("__lifeline_" + uname).c_str());
-          PyType_Type.tp_setattro(pyclass, llname, pyuscope);
+          PyType_SetAttro(pyclass, llname, pyuscope);
           Py_DECREF(llname);
           Py_DECREF(pyuscope);
         } else {
@@ -529,7 +528,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
       Py_DECREF(possibly_shadowed);
     } else {
       attr = possibly_shadowed;
-      PyType_Type.tp_setattro(pyclass, pyname, attr);
+      PyType_SetAttro(pyclass, pyname, attr);
     }
   }
 
@@ -578,7 +577,7 @@ static int meta_setattro(PyObject* pyclass, PyObject* pyname, PyObject* pyval) {
     }
   }
 
-  return PyType_Type.tp_setattro(pyclass, pyname, pyval);
+  return PyType_SetAttro(pyclass, pyname, pyval);
 }
 
 //----------------------------------------------------------------------------

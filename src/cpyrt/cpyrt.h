@@ -36,6 +36,8 @@
 #include "Python.h"
 #include <sys/types.h>
 
+#include <string>
+
 namespace cppjit::cpyrt {
 typedef Py_ssize_t dim_t;
 } // namespace cppjit::cpyrt
@@ -99,9 +101,14 @@ static inline void cpyrt_PyArgs_DEL(cpyrt_PyArgs_t args) {
 #define cpyrt_PyObject_Call PyObject_Vectorcall
 inline PyObject* cpyrt_tp_call(PyObject* cb, cpyrt_PyArgs_t args, size_t nargsf,
                                PyObject* kwds) {
+#ifdef Py_LIMITED_API
+  // the vectorcall offset is not accessible in the stable ABI
+  return PyObject_Vectorcall(cb, args, nargsf, kwds);
+#else
   Py_ssize_t offset = Py_TYPE(cb)->tp_vectorcall_offset;
   vectorcallfunc func = *(vectorcallfunc*)(((char*)cb) + offset);
   return func(cb, args, nargsf, kwds);
+#endif
 }
 
 #ifndef Py_TPFLAGS_HAVE_VECTORCALL
@@ -160,6 +167,124 @@ static inline PyObject* cpyrt_GetWeakRef(PyObject* ref) {
   CPYRT_TP_WATCHED                                                             \
   CPYRT_TP_VERSIONS_USED                                                       \
   CPYRT_TP_ITERITEM
+
+// --- stable ABI support ----------------------------------------------------
+// cpyrt builds against the full C API, and against the limited API to target
+// the free-threading stable ABI (abi3t, Py_TARGET_ABI3T). The limited API
+// lacks the unchecked accessor macros; map them onto their checked function
+// equivalents so that both builds share one code base.
+#ifdef Py_LIMITED_API
+#define PyTuple_GET_ITEM(op, i) PyTuple_GetItem(op, i)
+#define PyTuple_GET_SIZE(op) PyTuple_Size(op)
+#define PyTuple_SET_ITEM(op, i, v) PyTuple_SetItem(op, i, v)
+#define PyList_GET_ITEM(op, i) PyList_GetItem(op, i)
+#define PyList_GET_SIZE(op) PyList_Size(op)
+#define PyList_SET_ITEM(op, i, v) PyList_SetItem(op, i, v)
+#define PyBytes_AS_STRING(op) PyBytes_AsString(op)
+#define PyBytes_GET_SIZE(op) PyBytes_Size(op)
+#define PyByteArray_AS_STRING(op) PyByteArray_AsString(op)
+#define PyByteArray_GET_SIZE(op) PyByteArray_Size(op)
+#define PyUnicode_GET_LENGTH(op) PyUnicode_GetLength(op)
+#define PyUnicode_AsUTF8(op) PyUnicode_AsUTF8AndSize(op, nullptr)
+#define PyObject_CallMethodNoArgs(obj, name)                                   \
+  PyObject_CallMethodObjArgs(obj, name, nullptr)
+#define PyObject_CallMethodOneArg(obj, name, arg)                              \
+  PyObject_CallMethodObjArgs(obj, name, arg, nullptr)
+
+// The full API casts the arguments of these to PyObject*, the limited API does
+// not; the cpyrt object classes (CPPInstance etc.) and types are PyObjects.
+#include <type_traits>
+template <
+    typename T,
+    std::enable_if_t<!std::is_same_v<std::remove_cv_t<T>, PyObject>, int> = 0>
+inline PyTypeObject* Py_TYPE(T* ob) {
+  return Py_TYPE((PyObject*)ob);
+}
+template <
+    typename T,
+    std::enable_if_t<!std::is_same_v<std::remove_cv_t<T>, PyObject>, int> = 0>
+inline void Py_INCREF(T* ob) {
+  Py_INCREF((PyObject*)ob);
+}
+template <
+    typename T,
+    std::enable_if_t<!std::is_same_v<std::remove_cv_t<T>, PyObject>, int> = 0>
+inline void Py_XINCREF(T* ob) {
+  Py_XINCREF((PyObject*)ob);
+}
+template <
+    typename T,
+    std::enable_if_t<!std::is_same_v<std::remove_cv_t<T>, PyObject>, int> = 0>
+inline void Py_XDECREF(T* ob) {
+  Py_XDECREF((PyObject*)ob);
+}
+#endif
+
+#ifdef Py_LIMITED_API
+// Py_complex is not part of the limited API
+typedef struct {
+  double real;
+  double imag;
+} Py_complex;
+
+static inline Py_complex PyComplex_AsCComplex(PyObject* op) {
+  // on failure, real is -1.0 with an exception set
+  Py_complex c;
+  c.real = PyComplex_RealAsDouble(op);
+  c.imag =
+      (c.real == -1.0 && PyErr_Occurred()) ? 0. : PyComplex_ImagAsDouble(op);
+  return c;
+}
+#endif
+
+#ifdef Py_LIMITED_API
+// PyObject_LengthHint is not part of the limited API; use operator.length_hint
+static inline Py_ssize_t PyObject_LengthHint(PyObject* o,
+                                             Py_ssize_t defaultvalue) {
+  static PyObject* length_hint = [] {
+    PyObject* op = PyImport_ImportModule("operator");
+    PyObject* func = op ? PyObject_GetAttrString(op, "length_hint") : nullptr;
+    Py_XDECREF(op);
+    return func; // reference kept
+  }();
+  if (!length_hint)
+    return -1;
+  PyObject* res = PyObject_CallFunction(length_hint, "On", o, defaultvalue);
+  if (!res)
+    return -1;
+  Py_ssize_t hint = PyLong_AsSsize_t(res);
+  Py_DECREF(res);
+  return hint;
+}
+#endif
+
+namespace cppjit::cpyrt {
+
+// Type slots, through the accessor that works for static and heap types
+// alike; PyTypeObject is opaque in the limited API.
+template <typename F> inline F GetSlot(PyTypeObject* type, int slot) {
+  return (F)PyType_GetSlot(type, slot);
+}
+
+// The slots of the builtin 'type', used by the cpyrt meta class to defer to
+// the default behavior.
+inline PyObject* PyType_GetAttro(PyObject* pyclass, PyObject* pyname) {
+  static getattrofunc func =
+      GetSlot<getattrofunc>(&PyType_Type, Py_tp_getattro);
+  return func(pyclass, pyname);
+}
+
+inline int PyType_SetAttro(PyObject* pyclass, PyObject* pyname,
+                           PyObject* pyval) {
+  static setattrofunc func =
+      GetSlot<setattrofunc>(&PyType_Type, Py_tp_setattro);
+  return func(pyclass, pyname, pyval);
+}
+
+// Name of a type, for diagnostics.
+std::string GetTypeName(PyTypeObject* type);
+
+} // namespace cppjit::cpyrt
 // --------------------------------------------------------------------------
 
 #endif // !CPYRT_CPYRT_H

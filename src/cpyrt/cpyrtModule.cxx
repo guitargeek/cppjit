@@ -7,6 +7,7 @@ using namespace cppjit;
 #include "CPPInstance.h"
 #include "CPPOverload.h"
 #include "CPPScope.h"
+#include "CTypesInternals.h"
 #include "CallContext.h"
 #include "Converters.h"
 #include "CustomPyTypes.h"
@@ -219,12 +220,6 @@ struct {
 struct {
   PyObject_HEAD
 } _cpyrt_DefaultStruct{PyObject_HEAD_INIT(&PyDefault_t_Type)};
-
-// TODO: refactor with Converters.cxx
-struct cpyrt_tagCDataObject { // non-public (but stable)
-  PyObject_HEAD char* b_ptr;
-  int b_needsfree;
-};
 
 } // unnamed namespace
 
@@ -455,8 +450,8 @@ static PyObject* AsCTypes(PyObject* /* unused */, PyObject* args,
   }
 
   PyObject* ref = ct_cvoidp->tp_new(ct_cvoidp, nullptr, nullptr);
-  *(void**)((cpyrt_tagCDataObject*)ref)->b_ptr = addr;
-  ((cpyrt_tagCDataObject*)ref)->b_needsfree = 0;
+  *(void**)((cpyrt_tagCDataObject*)ref)->b_ptr() = addr;
+  ((cpyrt_tagCDataObject*)ref)->b_needsfree() = 0;
   return ref;
 }
 

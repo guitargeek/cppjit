@@ -5,6 +5,7 @@ using namespace cppjit;
 #include "CPPExcInstance.h"
 #include "CPPInstance.h"
 #include "CPPOverload.h"
+#include "CTypesInternals.h"
 #include "CallContext.h"
 #include "CustomPyTypes.h"
 #include "DeclareConverters.h"
@@ -56,37 +57,6 @@ inline bool PyUnstable_Object_IsUniqueReferencedTemporary(PyObject* pyobject) {
   return Py_REFCNT(pyobject) <= MOVE_REFCOUNT_CUTOFF;
 }
 #endif
-
-//- pretend-ctypes helpers ---------------------------------------------------
-struct cpyrt_tagCDataObject { // non-public (but stable)
-  PyObject_HEAD char* b_ptr;
-  int b_needsfree;
-};
-
-struct cpyrt_tagPyCArgObject { // not public (but stable; note that older
-  PyObject_HEAD                // Pythons protect 'D' with HAVE_LONG_LONG)
-      void* pffi_type;
-  char tag;
-  union { // for convenience, kept only relevant vals
-    char c;
-    char b;
-    short h;
-    int i;
-    long l;
-    long long q;
-    long double g;
-    void* p;
-#if PY_VERSION_HEX >= 0x030e0000
-    double D[2];
-    float F[2];
-    long double G[2];
-#endif
-  } value;
-  PyObject* obj;
-#if PY_VERSION_HEX >= 0x030e0000
-  Py_ssize_t size;
-#endif
-};
 
 // indices of ctypes types into the array caches (note that c_complex and
 // c_fcomplex do not exist as types in ctypes)
@@ -580,7 +550,7 @@ bool cppjit::cpyrt::Converter::ToMemory(PyObject*, void*,
     }                                                                          \
     if (Py_TYPE(pyobject) == ctypes_type) {                                    \
       PyErr_Clear();                                                           \
-      val = *((type*)((cpyrt_tagCDataObject*)pyobject)->b_ptr);                \
+      val = *((type*)((cpyrt_tagCDataObject*)pyobject)->b_ptr());              \
     } else if (pyobject == cpyrt::gDefaultObject) {                            \
       PyErr_Clear();                                                           \
       val = (type)0;                                                           \
@@ -683,8 +653,8 @@ static inline int ExtractChar(PyObject* pyobject, const char* tname, int low,
       return nullptr;                                                          \
     }                                                                          \
     PyObject* ref = ctypes_type->tp_new(ctypes_type, nullptr, nullptr);        \
-    ((cpyrt_tagCDataObject*)ref)->b_ptr = (char*)ptr;                          \
-    ((cpyrt_tagCDataObject*)ref)->b_needsfree = 0;                             \
+    ((cpyrt_tagCDataObject*)ref)->b_ptr() = (char*)ptr;                        \
+    ((cpyrt_tagCDataObject*)ref)->b_needsfree() = 0;                           \
     return ref;                                                                \
   }
 
@@ -788,7 +758,7 @@ bool cpyrt::LongRefConverter::SetArg(PyObject* pyobject, Parameter& para,
   // convert <pyobject> to C++ long&, set arg for call
 
   if (Py_TYPE(pyobject) == GetCTypesType(ct_c_long)) {
-    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     para.fTypeCode = 'V';
     return true;
   }
@@ -831,7 +801,7 @@ bool cpyrt::IntRefConverter::SetArg(PyObject* pyobject, Parameter& para,
   // convert <pyobject> to C++ (pseudo)int&, set arg for call
 
   if (Py_TYPE(pyobject) == GetCTypesType(ct_c_int)) {
-    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     para.fTypeCode = 'V';
     return true;
   }
@@ -854,7 +824,7 @@ bool cpyrt::IntRefConverter::SetArg(PyObject* pyobject, Parameter& para,
                                          CallContext* /* ctxt */) {            \
     /* convert a reference to int to Python through ctypes pointer object */   \
     if (Py_TYPE(pyobject) == GetCTypesType(ct_##ctype)) {                      \
-      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;    \
+      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();  \
       para.fTypeCode = 'V';                                                    \
       return true;                                                             \
     }                                                                          \
@@ -1167,7 +1137,7 @@ bool cpyrt::DoubleRefConverter::SetArg(PyObject* pyobject, Parameter& para,
   // convert <pyobject> to C++ double&, set arg for call
 
   if (Py_TYPE(pyobject) == GetCTypesType(ct_c_double)) {
-    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     para.fTypeCode = 'V';
     return true;
   }
@@ -1322,7 +1292,7 @@ bool cpyrt::CStringConverter::SetArg(PyObject* pyobject, Parameter& para,
     auto error = cpyrt::Utility::FetchPyError();
     if (Py_TYPE(pyobject) == GetCTypesType(ct_c_char_p)) {
       SetLifeLine(ctxt->fPyContext, pyobject, (intptr_t)this);
-      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
       para.fTypeCode = 'V';
       return true;
     }
@@ -1632,14 +1602,14 @@ bool cpyrt::VoidArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
   // void*); use isintance instead of an exact check, b/c c_void_p is the type
   // mapper for typedefs of void* (typically opaque handles)
   if (PyObject_IsInstance(pyobject, (PyObject*)GetCTypesType(ct_c_void_p))) {
-    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     para.fTypeCode = 'V';
     return true;
   }
 
   // allow any other ctypes pointer type
   if (IsCTypesArrayOrPointer(pyobject)) {
-    void** payload = (void**)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    void** payload = (void**)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     if (payload) {
       para.fValue.fVoidp = *payload;
       para.fTypeCode = 'p';
@@ -1829,13 +1799,15 @@ bool ToArrayFromBuffer(PyObject* owner, void* address, PyObject* ctxt,
     /* 2-dim case: ptr-ptr types */                                            \
     if (!convOk && fShape.ndim() == 2) {                                       \
       if (Py_TYPE(pyobject) == GetCTypesPtrType(ct_##ctype)) {                 \
-        para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;  \
+        para.fValue.fVoidp =                                                   \
+            (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();                 \
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
       } else if (Py_TYPE(pyobject) == GetCTypesType(ct_c_void_p)) {            \
         /* special case: pass address of c_void_p buffer to return the address \
          */                                                                    \
-        para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;  \
+        para.fValue.fVoidp =                                                   \
+            (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();                 \
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
       } else if (LowLevelView_Check(pyobject) &&                               \
@@ -1852,18 +1824,20 @@ bool ToArrayFromBuffer(PyObject* owner, void* address, PyObject* ctxt,
     if (!convOk) {                                                             \
       PyTypeObject* ctypes_type = GetCTypesType(ct_##ctype);                   \
       if (Py_TYPE(pyobject) == ctypes_type) {                                  \
-        para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;  \
+        para.fValue.fVoidp =                                                   \
+            (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();                 \
         para.fTypeCode = 'p';                                                  \
         convOk = true;                                                         \
       } else if (Py_TYPE(pyobject) == GetCTypesPtrType(ct_##ctype)) {          \
-        para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;  \
+        para.fValue.fVoidp =                                                   \
+            (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();                 \
         para.fTypeCode = 'V';                                                  \
         convOk = true;                                                         \
       } else if (IsPyCArgObject(pyobject)) {                                   \
         cpyrt_tagPyCArgObject* carg = (cpyrt_tagPyCArgObject*)pyobject;        \
-        if (carg->obj && Py_TYPE(carg->obj) == ctypes_type) {                  \
+        if (carg->obj() && Py_TYPE(carg->obj()) == ctypes_type) {              \
           para.fValue.fVoidp =                                                 \
-              (void*)((cpyrt_tagCDataObject*)carg->obj)->b_ptr;                \
+              (void*)((cpyrt_tagCDataObject*)carg->obj())->b_ptr();            \
           para.fTypeCode = 'p';                                                \
           convOk = true;                                                       \
         }                                                                      \
@@ -1974,7 +1948,7 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
     // 2nd predicate is ebatable: it's a catch-all for ctypes-styled
     // multi-dimensional objects, which at this point does not check further
     // dimensionality
-    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     para.fTypeCode = 'V';
     return true;
 
@@ -2707,8 +2681,8 @@ bool cpyrt::VoidPtrPtrConverter::SetArg(PyObject* pyobject, Parameter& para,
     return true;
   } else if (IsPyCArgObject(pyobject)) {
     cpyrt_tagPyCArgObject* carg = (cpyrt_tagPyCArgObject*)pyobject;
-    if (carg->obj) {
-      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)carg->obj)->b_ptr;
+    if (carg->obj()) {
+      para.fValue.fVoidp = (void*)((cpyrt_tagCDataObject*)carg->obj())->b_ptr();
       para.fTypeCode = 'p';
       return true;
     }
@@ -2868,7 +2842,7 @@ static void* PyFunction_AsCPointer(PyObject* pyobject,
 
   if (PyObject_IsInstance(pyobject, (PyObject*)GetCTypesType(ct_c_funcptr))) {
     // ctypes function pointer
-    void* fptr = *(void**)((cpyrt_tagCDataObject*)pyobject)->b_ptr;
+    void* fptr = *(void**)((cpyrt_tagCDataObject*)pyobject)->b_ptr();
     return fptr;
   }
 

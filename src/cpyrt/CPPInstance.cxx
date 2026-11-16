@@ -372,7 +372,7 @@ static PyObject* op_item(CPPInstance* self, Py_ssize_t idx) {
 
   if (!(self->fFlags & (CPPInstance::kIsReference | CPPInstance::kIsArray))) {
     PyErr_Format(PyExc_TypeError, "%s object does not support indexing",
-                 Py_TYPE(self)->tp_name);
+                 GetTypeName(Py_TYPE((PyObject*)self)).c_str());
     return nullptr;
   }
 

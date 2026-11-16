@@ -47,10 +47,15 @@ static bool Initialize() {
 
   if (!Py_IsInitialized()) {
     // this happens if Cling comes in first
+#ifdef Py_LIMITED_API
+    // PyConfig is not part of the stable ABI
+    Py_Initialize();
+#else
     PyConfig config;
     PyConfig_InitPythonConfig(&config);
     PyConfig_SetString(&config, &config.program_name, L"cppjit");
     Py_InitializeFromConfig(&config);
+#endif
 
     // try again to see if the interpreter is initialized
     if (!Py_IsInitialized()) {
@@ -422,9 +427,26 @@ void cpyrt::ExecScript(const std::string& name,
 
   // actual script execution
   PyObject* gbl = PyDict_Copy(gMainDict);
+#ifdef Py_LIMITED_API
+  // the PyRun_* functions are not part of the stable ABI: compile and run
+  std::string source;
+  char buf[4096];
+  for (size_t n; (n = fread(buf, 1, sizeof(buf), fp)) != 0;)
+    source.append(buf, n);
+  fclose(fp);
+
+  PyObject* result = nullptr;
+  PyObject* code =
+      Py_CompileString(source.c_str(), name.c_str(), Py_file_input);
+  if (code) {
+    result = PyEval_EvalCode(code, gbl, gbl);
+    Py_DECREF(code);
+  }
+#else
   PyObject* result = // PyRun_FileEx closes fp (b/c of last argument "1")
       PyRun_FileEx(fp, const_cast<char*>(name.c_str()), Py_file_input, gbl, gbl,
                    1);
+#endif
 
   if (!result)
     PyErr_Print();
@@ -451,8 +473,18 @@ bool cpyrt::Exec(const std::string& cmd) {
 
   PythonGILRAII python_gil_raii;
   // execute the command
+#ifdef Py_LIMITED_API
+  // the PyRun_* functions are not part of the stable ABI: compile and run
+  PyObject* result = nullptr;
+  PyObject* code = Py_CompileString(cmd.c_str(), "<string>", Py_file_input);
+  if (code) {
+    result = PyEval_EvalCode(code, gMainDict, gMainDict);
+    Py_DECREF(code);
+  }
+#else
   PyObject* result = PyRun_String(const_cast<char*>(cmd.c_str()), Py_file_input,
                                   gMainDict, gMainDict);
+#endif
 
   // test for error
   if (result) {
@@ -473,5 +505,27 @@ void cpyrt::Prompt() {
 
   PythonGILRAII python_gil_raii;
   // enter i/o interactive mode
+#ifdef Py_LIMITED_API
+  // PyRun_InteractiveLoop is not part of the stable ABI; use code.interact()
+  PyObject* result = nullptr;
+  PyObject* code = PyImport_ImportModule("code");
+  PyObject* interact =
+      code ? PyObject_GetAttrString(code, "interact") : nullptr;
+  Py_XDECREF(code);
+  if (interact) {
+    PyObject* args = PyTuple_New(0);
+    PyObject* kwds =
+        Py_BuildValue("{s:s,s:O}", "banner", "", "local", gMainDict);
+    if (args && kwds)
+      result = PyObject_Call(interact, args, kwds);
+    Py_XDECREF(kwds);
+    Py_XDECREF(args);
+    Py_DECREF(interact);
+  }
+  if (!result)
+    PyErr_Print();
+  Py_XDECREF(result);
+#else
   PyRun_InteractiveLoop(stdin, const_cast<char*>("\0"));
+#endif
 }
